@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GeckoGuard — Autonomous Solana Rug-Risk Agent</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>GeckoGuard</h1>
+        <p class="subtitle">Autonomous Solana Long-Tail Risk &amp; Guardrail Agent</p>
+      </div>
+      <div class="topbar-right">
+        <span id="tier-pill" class="pill pill-neutral">Checking tier...</span>
+        <a class="attribution-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          Data by CoinGecko API
+        </a>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel agent-panel">
+        <h2>Ask GeckoGuard Agent</h2>
+        <form id="agent-form" class="agent-form">
+          <input
+            id="agent-input"
+            type="text"
+            placeholder="Ask: 'scan new launches', 'show safest trending pools', or paste a Solana mint/pool..."
+            autocomplete="off"
+          />
+          <button type="submit">Run Agent</button>
+        </form>
+        <div class="quick-prompts">
+          <button type="button" class="chip" data-prompt="scan trending pools">Scan Trending</button>
+          <button type="button" class="chip" data-prompt="scan new launches for rug risk">Scan New Launches</button>
+        </div>
+        <pre id="agent-reply" class="agent-reply">Ready. Click Scan or ask the agent to evaluate live Solana pools.</pre>
+      </section>
+
+      <section class="panel summary-grid">
+        <div class="stat-card">
+          <span class="stat-label">Pools Scanned</span>
+          <strong id="stat-total">—</strong>
+        </div>
+        <div class="stat-card stat-ok">
+          <span class="stat-label">ALLOW_WATCH</span>
+          <strong id="stat-allow">—</strong>
+        </div>
+        <div class="stat-card stat-warn">
+          <span class="stat-label">CAUTION</span>
+          <strong id="stat-caution">—</strong>
+        </div>
+        <div class="stat-card stat-danger">
+          <span class="stat-label">BLOCK_HIGH_RISK</span>
+          <strong id="stat-block">—</strong>
+        </div>
+      </section>
+
+      <section class="workspace-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Live Solana Pool Scanner</h2>
+            <div class="tabs">
+              <button id="tab-trending" class="tab active" type="button">Trending Pools</button>
+              <button id="tab-new" class="tab" type="button">New Launches</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pool / DEX</th>
+                  <th>Price</th>
+                  <th>Liquidity</th>
+                  <th>24h Vol</th>
+                  <th>24h Chg</th>
+                  <th>Risk Score</th>
+                  <th>Guardrail</th>
+                </tr>
+              </thead>
+              <tbody id="pool-rows">
+                <tr><td colspan="7" class="muted">Loading live Solana pools...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="panel inspector-panel">
+          <h2>Deep Guardrail Inspector</h2>
+          <p class="muted">Select any pool row or paste a Solana pool/mint address:</p>
+          <form id="inspect-form" class="agent-form compact">
+            <input id="inspect-input" type="text" placeholder="Solana pool or mint address..." />
+            <button type="submit">Inspect</button>
+          </form>
+          <div id="inspector-body" class="inspector-body">
+            <p class="muted">Select a row on the left to compute token metadata, 300-trade tape pressure, Jupiter execution impact, and deterministic agent guardrails.</p>
+          </div>
+        </aside>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>GeckoGuard — Deterministic Safety Guardrails + Live Onchain Intelligence</span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
