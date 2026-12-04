@@ -157,6 +157,53 @@ export class CoinGeckoSolanaClient {
     return { ...res, available: res.ok };
   }
 
+  /**
+   * Read-only Solana RPC check of the token mint account (no wallet, no transaction).
+   * Returns the real mint/freeze authority straight from chain state.
+   */
+  async getMintOnchain(mint) {
+    const rpcUrl = process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await this.fetchImpl(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'GeckoGuard/1.0' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getAccountInfo',
+          params: [mint, { encoding: 'jsonParsed' }],
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return { available: false, reason: `Solana RPC returned HTTP ${res.status}` };
+      const body = await res.json();
+      const value = body?.result?.value;
+      const info = value?.data?.parsed?.info;
+      if (body?.error || !info || value?.data?.parsed?.type !== 'mint') {
+        return { available: false, reason: body?.error?.message || 'Account is not a parsed SPL mint' };
+      }
+      return {
+        available: true,
+        source: 'solana-rpc',
+        rpcHost: new URL(rpcUrl).host,
+        programOwner: value.owner,
+        decimals: info.decimals,
+        supplyRaw: info.supply,
+        mintAuthority: info.mintAuthority ?? null,
+        freezeAuthority: info.freezeAuthority ?? null,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      return {
+        available: false,
+        reason: err?.name === 'AbortError' ? 'Solana RPC timeout' : (err?.message || 'Solana RPC unavailable'),
+      };
+    }
+  }
+
   async getJupiterImpact(inputMint = SOL_MINT, outputMint = USDC_MINT, amountRaw = '1000000000') {
     const qs = new URLSearchParams({
       inputMint,

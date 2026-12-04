@@ -117,9 +117,14 @@ async function inspectAddress(addr) {
     ? `${jup.priceImpactBps} bps impact across ${jup.routeHops} hop(s) (${esc((jup.routeLabels || []).join(' → '))})`
     : esc(jup.reason || 'Unavailable');
 
+  const oc = assessment.onchainMint || {};
+  const authText = oc.available
+    ? `${oc.mintAuthority ? 'mint LIVE' : 'mint revoked'} / ${oc.freezeAuthority ? 'freeze LIVE' : 'freeze revoked'}`
+    : esc(oc.reason || 'Unavailable');
+
   const holdersHtml = topHolders?.available
     ? '<span class="pos">Pro holder concentration loaded</span>'
-    : `<span class="muted">${esc(topHolders?.reason || 'Pro/Analyst tier optional')}</span>`;
+    : `<span class="muted">${esc(topHolders?.reason || 'Pro/Analyst tier optional')} (top-10 concentration still scored from token info)</span>`;
 
   el('inspector-body').innerHTML = `
     <div class="insp-head">
@@ -139,6 +144,7 @@ async function inspectAddress(addr) {
     <div class="kv-list">
       <div><span>Jupiter 0.1 SOL Quote:</span> <strong>${jupText}</strong></div>
       <div><span>Recent Trade Tape:</span> <strong>${assessment.tapeSummary?.buys ?? 0} buys / ${assessment.tapeSummary?.sells ?? 0} sells (${assessment.tapeSummary?.uniqueMakers ?? 0} makers)</strong></div>
+      <div><span>Mint / Freeze Authority (Solana RPC):</span> <strong>${authText}</strong></div>
       <div><span>Top Holders:</span> ${holdersHtml}</div>
     </div>
 

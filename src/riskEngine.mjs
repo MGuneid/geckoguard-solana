@@ -87,6 +87,7 @@ export function scorePoolAndToken({
   tokenInfo = null,
   trades = null,
   jupiterQuote = null,
+  onchainMint = null,
   nowMs = Date.now(),
 }) {
   const factors = [];
@@ -183,6 +184,46 @@ export function scorePoolAndToken({
     );
   }
 
+  // 6b. Mint / freeze authority, honeypot flag and holder concentration.
+  // Authorities come from a direct Solana RPC read of the mint account when available
+  // (source of truth), otherwise from CoinGecko token info ("yes"/"no"/null).
+  const isListed = Boolean(coinId) || tInfoAttr.gt_verified === true;
+  const liveFlag = (rpcValue, cgValue) => {
+    if (onchainMint?.available) return rpcValue != null;
+    if (cgValue === 'yes') return true;
+    return false;
+  };
+  const authoritySource = onchainMint?.available ? 'Solana RPC' : 'CoinGecko token info';
+  const mintLive = liveFlag(onchainMint?.mintAuthority, tInfoAttr.mint_authority);
+  const freezeLive = liveFlag(onchainMint?.freezeAuthority, tInfoAttr.freeze_authority);
+  const authPts = (full) => (isListed ? Math.round(full / 2) : full);
+  if (mintLive) {
+    addFactor('mint_authority', 'Mint Authority Still Live', authPts(10), 'medium', `Supply can still be inflated (${authoritySource})`);
+  }
+  if (freezeLive) {
+    addFactor('freeze_authority', 'Freeze Authority Still Live', authPts(8), 'medium', `Holder accounts can be frozen (${authoritySource})`);
+  }
+  if (!mintLive && !freezeLive && (onchainMint?.available || tInfoAttr.mint_authority === 'no')) {
+    addFactor('authorities', 'Mint & Freeze Authorities Renounced', 0, 'pass', `Both authorities revoked (${authoritySource})`);
+  }
+  if (String(tInfoAttr.is_honeypot || '').toLowerCase() === 'yes') {
+    addFactor('honeypot', 'Flagged Honeypot', 40, 'high', 'CoinGecko/GeckoTerminal token info flags is_honeypot=yes');
+  }
+  const top10 = Number(tInfoAttr.holders?.distribution_percentage?.top_10);
+  if (Number.isFinite(top10)) {
+    if (top10 > 80) {
+      addFactor('holders', 'Extreme Holder Concentration', 10, 'high', `Top 10 holders own ${top10.toFixed(1)}% (>80%)`);
+    } else if (top10 > 60) {
+      addFactor('holders', 'High Holder Concentration', 5, 'medium', `Top 10 holders own ${top10.toFixed(1)}% (>60%)`);
+    } else {
+      addFactor('holders', 'Distributed Holders', 0, 'pass', `Top 10 holders own ${top10.toFixed(1)}%`);
+    }
+  }
+  const devPct = Number(tInfoAttr.developer_holding_percentage);
+  if (tInfoAttr.developer_holding_percentage != null && Number.isFinite(devPct) && devPct > 20) {
+    addFactor('developer', 'Large Developer Holding', 8, 'medium', `Developer wallet holds ${devPct.toFixed(1)}% of supply`);
+  }
+
   // 7. Jupiter Execution Slippage / Routing Check
   if (jupiterQuote) {
     if (!jupiterQuote.available) {
@@ -226,6 +267,7 @@ export function scorePoolAndToken({
     },
     tapeSummary: tape,
     jupiterQuote,
+    onchainMint,
     factors,
   };
 }

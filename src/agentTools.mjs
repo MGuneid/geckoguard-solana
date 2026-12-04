@@ -35,7 +35,14 @@ export class GeckoGuardAgent {
       return { ok: false, error: res.error, status: res.status, endpoint: res.endpoint };
     }
     const includedMap = buildIncludedMap(res.data?.included || []);
-    const pools = (res.data?.data || []).slice(0, Math.max(1, Math.min(20, limit))).map((raw) => {
+    const seenPools = new Set();
+    const uniqueRaw = (res.data?.data || []).filter((raw) => {
+      const key = raw?.attributes?.address || raw?.id;
+      if (!key || seenPools.has(key)) return false;
+      seenPools.add(key);
+      return true;
+    });
+    const pools = uniqueRaw.slice(0, Math.max(1, Math.min(20, limit))).map((raw) => {
       const pool = normalizePool(raw, includedMap);
       const assessment = scorePoolAndToken({ pool });
       return { pool, assessment };
@@ -90,7 +97,7 @@ export class GeckoGuardAgent {
     }
 
     const pool = normalizePool(rawPool, includedMap);
-    const [tokenData, tokenInfo, trades, topHolders, jupiterQuote] = await Promise.all([
+    const [tokenData, tokenInfo, trades, topHolders, jupiterQuote, onchainMint] = await Promise.all([
       this.client.getTokenData(pool.baseMint),
       this.client.getTokenInfo(pool.baseMint),
       this.client.getPoolTrades(pool.poolAddress),
@@ -98,6 +105,7 @@ export class GeckoGuardAgent {
       pool.baseMint === SOL_MINT
         ? Promise.resolve({ available: false, reason: 'Base token is wrapped SOL itself' })
         : this.client.getJupiterImpact(SOL_MINT, pool.baseMint, '100000000'), // 0.1 SOL test route
+      this.client.getMintOnchain(pool.baseMint),
     ]);
 
     const assessment = scorePoolAndToken({
@@ -106,6 +114,7 @@ export class GeckoGuardAgent {
       tokenInfo: tokenInfo.ok ? tokenInfo.data : null,
       trades: trades.ok ? trades.data : null,
       jupiterQuote,
+      onchainMint,
     });
 
     const tInfoAttr = tokenInfo.ok ? tokenInfo.data?.data?.attributes || {} : {};
@@ -119,7 +128,8 @@ export class GeckoGuardAgent {
         tokenInfo.endpoint,
         trades.endpoint,
         topHolders.endpoint,
-      ],
+        onchainMint.available ? `solana-rpc:getAccountInfo(${onchainMint.rpcHost})` : null,
+      ].filter(Boolean),
       pool,
       metadata: {
         description: tInfoAttr.description || '',

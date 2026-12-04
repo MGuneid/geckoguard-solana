@@ -67,8 +67,11 @@ test('deterministic risk engine blocks thin brand-new wash-traded unverified poo
   assert.equal(res.guardrails.autonomousSwapPermitted, false);
 });
 
-test('live HTTP integration serves CoinGecko attribution and live Solana trending pools without secret leaks', async () => {
-  const client = new CoinGeckoSolanaClient();
+const liveClient = new CoinGeckoSolanaClient();
+const LIVE_SKIP = liveClient.apiKey ? false : 'COINGECKO_API_KEY not set (live integration test skipped)';
+
+test('live HTTP integration serves CoinGecko attribution and live Solana trending pools without secret leaks', { skip: LIVE_SKIP }, async () => {
+  const client = liveClient;
   const server = createGeckoGuardServer({ client });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -104,4 +107,45 @@ test('live HTTP integration serves CoinGecko attribution and live Solana trendin
   } finally {
     server.close();
   }
+});
+
+test('authority, honeypot and holder-concentration factors raise risk (CoinGecko token info only)', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z');
+  const res = scorePoolAndToken({
+    nowMs: now,
+    pool: { reserveUsd: 300_000, poolCreatedAt: '2026-11-01T00:00:00Z', volume24hUsd: 500_000, tx24hBuys: 300, tx24hSells: 280, priceChange24hPct: 4, coingeckoCoinId: null },
+    tokenInfo: {
+      data: { attributes: { websites: ['https://example.org'], mint_authority: 'yes', freeze_authority: 'yes', is_honeypot: 'yes', developer_holding_percentage: 35, holders: { distribution_percentage: { top_10: 91.2 } } } },
+    },
+  });
+  const ids = res.factors.filter((f) => f.points > 0).map((f) => f.id);
+  for (const id of ['mint_authority', 'freeze_authority', 'honeypot', 'holders', 'developer']) assert.ok(ids.includes(id), id);
+  assert.equal(res.verdict, 'BLOCK_HIGH_RISK');
+});
+
+test('Solana RPC mint data overrides token info and renounced authorities score zero', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z');
+  const base = { nowMs: now, pool: { reserveUsd: 300_000, poolCreatedAt: '2026-11-01T00:00:00Z', volume24hUsd: 500_000, tx24hBuys: 300, tx24hSells: 280, priceChange24hPct: 4, coingeckoCoinId: 'x' } };
+  const clean = scorePoolAndToken({ ...base, tokenInfo: { data: { attributes: { mint_authority: 'yes', freeze_authority: 'yes' } } }, onchainMint: { available: true, mintAuthority: null, freezeAuthority: null } });
+  assert.equal(clean.factors.some((f) => f.id === 'mint_authority' || f.id === 'freeze_authority'), false);
+  assert.ok(clean.factors.some((f) => f.id === 'authorities' && f.points === 0));
+  const live = scorePoolAndToken({ ...base, onchainMint: { available: true, mintAuthority: 'Auth111', freezeAuthority: null } });
+  assert.ok(live.factors.some((f) => f.id === 'mint_authority' && f.points === 5), 'listed token gets half penalty');
+});
+
+test('getMintOnchain parses a jsonParsed SPL mint account from Solana RPC', async () => {
+  const fakeFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    assert.equal(body.method, 'getAccountInfo');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ result: { value: { owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', data: { parsed: { type: 'mint', info: { decimals: 6, supply: '1000', mintAuthority: null, freezeAuthority: 'F1' } } } } } }),
+    };
+  };
+  const client = new CoinGeckoSolanaClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const out = await client.getMintOnchain('So11111111111111111111111111111111111111112');
+  assert.equal(out.available, true);
+  assert.equal(out.mintAuthority, null);
+  assert.equal(out.freezeAuthority, 'F1');
 });
