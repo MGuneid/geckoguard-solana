@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CoinGeckoSolanaClient } from './coingecko.mjs';
@@ -10,6 +11,7 @@ import { WatchdogEngine } from './watchdog.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const PUBLIC_REAL = fs.realpathSync(PUBLIC_DIR);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -18,6 +20,14 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+
+function makeHttpError(status, message, { code, rpcCode } = {}) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  if (rpcCode !== undefined) err.rpcCode = rpcCode;
+  return err;
+}
 
 function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
@@ -28,30 +38,99 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function getClientIp(req) {
+  const raw = String(req.socket?.remoteAddress || '').trim();
+  const normalized = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+  return net.isIP(normalized) ? normalized : 'unknown';
+}
+
+function isAllowedOrigin(originHeader) {
+  if (originHeader === undefined) return true;
+  const val = Array.isArray(originHeader) ? originHeader[0] : String(originHeader);
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'http:') return false;
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function safeDecode(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+function parseLimitParam(raw, fallback) {
+  if (raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function requireJsonContentType(req) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('application/json')) {
+    throw makeHttpError(415, 'Content-Type must include application/json', { code: 'UNSUPPORTED_MEDIA_TYPE' });
+  }
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
     if (total > 64 * 1024) {
-      throw new Error('Request body too large');
+      throw makeHttpError(413, 'Request body too large', { code: 'BODY_TOO_LARGE' });
     }
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
+  const buf = Buffer.concat(chunks);
+  if (buf.length > 0) {
+    requireJsonContentType(req);
+  }
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf).trim();
+  } catch {
+    throw makeHttpError(400, 'Invalid UTF-8 in request body', { code: 'INVALID_UTF8', rpcCode: -32700 });
+  }
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw makeHttpError(400, 'Invalid JSON in request body', { code: 'INVALID_JSON', rpcCode: -32700 });
+  }
 }
 
 function serveStatic(reqPath, res) {
-  const safePath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-  const resolved = path.resolve(PUBLIC_DIR, safePath);
-  if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+  const decoded = safeDecode(reqPath);
+  if (decoded === null || decoded.includes('\0')) {
+    sendJson(res, 400, { ok: false, error: 'Invalid request path' });
+    return;
+  }
+  const safePath = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const candidate = path.resolve(PUBLIC_REAL, safePath);
+  if (!candidate.startsWith(PUBLIC_REAL + path.sep)) {
     sendJson(res, 404, { ok: false, error: 'Not found' });
     return;
   }
-  const ext = path.extname(resolved).toLowerCase();
+  let realFile;
+  try {
+    realFile = fs.realpathSync(candidate);
+  } catch {
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+    return;
+  }
+  if (!realFile.startsWith(PUBLIC_REAL + path.sep) || fs.statSync(realFile).isDirectory()) {
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+    return;
+  }
+  const ext = path.extname(realFile).toLowerCase();
   res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-  fs.createReadStream(resolved).pipe(res);
+  fs.createReadStream(realFile).pipe(res);
 }
 
 export function createGeckoGuardServer(options = {}) {
@@ -65,12 +144,21 @@ export function createGeckoGuardServer(options = {}) {
   });
 
   return http.createServer(async (req, res) => {
+    let p = '/';
     try {
-      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-      const p = url.pathname;
+      let url;
+      try {
+        url = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Invalid request URL' });
+      }
+      p = url.pathname;
 
       if (p.startsWith('/api/') || p === '/mcp') {
-        const ip = req.socket?.remoteAddress || '127.0.0.1';
+        if (!isAllowedOrigin(req.headers.origin)) {
+          return sendJson(res, 403, { ok: false, error: 'Cross-origin request rejected' });
+        }
+        const ip = getClientIp(req);
         const rl = checkLimit(ip);
         const rlHeaders = {
           'X-RateLimit-Limit': String(rl.limit),
@@ -89,6 +177,7 @@ export function createGeckoGuardServer(options = {}) {
       }
 
       if (req.method === 'POST' && p === '/mcp') {
+        requireJsonContentType(req);
         const body = await readJsonBody(req);
         const result = await handleMcp(body);
         if (result.status === 202 || result.body === null) {
@@ -116,24 +205,33 @@ export function createGeckoGuardServer(options = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/watchdog/rules') {
+        requireJsonContentType(req);
         const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+        }
         const rule = agent.watchdog.addRule(body);
         return sendJson(res, 201, { ok: true, rule });
       }
 
       if (req.method === 'DELETE' && p.startsWith('/api/watchdog/rules/')) {
-        const id = decodeURIComponent(p.slice('/api/watchdog/rules/'.length));
+        const id = safeDecode(p.slice('/api/watchdog/rules/'.length));
+        if (id === null) return sendJson(res, 400, { ok: false, error: 'Invalid rule ID encoding' });
         const out = agent.watchdog.removeRule(id);
         return sendJson(res, out.removed ? 200 : 404, { ok: out.removed, ...out });
       }
 
       if (req.method === 'GET' && p === '/api/watchdog/alerts') {
-        const limit = Number(url.searchParams.get('limit') || 50);
+        const limit = parseLimitParam(url.searchParams.get('limit'), 50);
         return sendJson(res, 200, { ok: true, alerts: agent.watchdog.listAlerts(limit) });
       }
 
       if (req.method === 'POST' && p === '/api/watchdog/evaluate') {
+        requireJsonContentType(req);
         const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+        }
         const result = await agent.watchdogEvaluate(body);
         return sendJson(res, result.ok ? 200 : result.status || 400, result);
       }
@@ -143,25 +241,30 @@ export function createGeckoGuardServer(options = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/scan/trending') {
-        const limit = Number(url.searchParams.get('limit') || 12);
+        const limit = parseLimitParam(url.searchParams.get('limit'), 12);
         const result = await agent.scanPools('trending', limit);
         return sendJson(res, result.ok ? 200 : result.status || 502, result);
       }
 
       if (req.method === 'GET' && p === '/api/scan/new') {
-        const limit = Number(url.searchParams.get('limit') || 12);
+        const limit = parseLimitParam(url.searchParams.get('limit'), 12);
         const result = await agent.scanPools('new', limit);
         return sendJson(res, result.ok ? 200 : result.status || 502, result);
       }
 
       if (req.method === 'GET' && p.startsWith('/api/inspect/')) {
-        const addr = decodeURIComponent(p.slice('/api/inspect/'.length));
+        const addr = safeDecode(p.slice('/api/inspect/'.length));
+        if (addr === null) return sendJson(res, 400, { ok: false, error: 'Invalid address encoding' });
         const result = await agent.inspectAddress(addr);
         return sendJson(res, result.ok ? 200 : result.status || 400, result);
       }
 
       if (req.method === 'POST' && p === '/api/agent/query') {
+        requireJsonContentType(req);
         const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+        }
         const result = await agent.answerQuery(body.prompt);
         return sendJson(res, result.ok ? 200 : result.status || 400, result);
       }
@@ -172,7 +275,15 @@ export function createGeckoGuardServer(options = {}) {
 
       return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
     } catch (err) {
-      return sendJson(res, 500, { ok: false, error: err?.message || 'Internal server error' });
+      const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+      if (p === '/mcp' && err?.rpcCode !== undefined) {
+        return sendJson(res, status, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: err.rpcCode, message: err?.message || 'Parse error' },
+        });
+      }
+      return sendJson(res, status, { ok: false, error: err?.message || 'Internal server error' });
     }
   });
 }

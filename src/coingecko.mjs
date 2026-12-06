@@ -29,6 +29,25 @@ export function loadLocalEnv(cwd = process.cwd()) {
   }
 }
 
+export function sanitizeErrorMessage(msg, rpcUrl = '', apiKey = '') {
+  let out = String(msg || '');
+  if (rpcUrl) {
+    out = out.split(rpcUrl).join('[REDACTED_RPC_URL]');
+    try {
+      const u = new URL(rpcUrl);
+      if (u.search) out = out.split(u.search).join('');
+      if (u.pathname && u.pathname !== '/') out = out.split(u.pathname).join('/[REDACTED]');
+    } catch {
+      // ignore malformed url
+    }
+  }
+  if (apiKey) {
+    out = out.split(apiKey).join('[REDACTED]');
+  }
+  out = out.replace(/([?&](?:api[-_]?key|key|token)=)[^&\s]+/gi, '$1[REDACTED]');
+  return out;
+}
+
 export class CoinGeckoSolanaClient {
   constructor(options = {}) {
     loadLocalEnv();
@@ -37,12 +56,34 @@ export class CoinGeckoSolanaClient {
     this.baseUrl = this.tier === 'pro' ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
     this.authHeader = this.tier === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key';
     this.cacheTtlMs = options.cacheTtlMs ?? 60_000;
+    const cap = Number(options.maxCacheEntries ?? 500);
+    this.maxCacheEntries = Number.isFinite(cap) && cap >= 1 ? Math.trunc(cap) : 500;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.cache = new Map();
   }
 
   clearCache() {
     this.cache.clear();
+  }
+
+  _setCache(key, entry, now = Date.now()) {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    if (this.cache.size >= this.maxCacheEntries) {
+      for (const k of [...this.cache.keys()]) {
+        const v = this.cache.get(k);
+        if (v && v.expiresAt <= now) {
+          this.cache.delete(k);
+        }
+      }
+      while (this.cache.size >= this.maxCacheEntries) {
+        const oldestKey = this.cache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.cache.delete(oldestKey);
+      }
+    }
+    this.cache.set(key, entry);
   }
 
   statusSummary() {
@@ -58,8 +99,13 @@ export class CoinGeckoSolanaClient {
     const url = `${this.baseUrl}${endpointPath}`;
     const now = Date.now();
     const cached = this.cache.get(url);
-    if (cached && cached.expiresAt > now) {
-      return { ...cached.value, cached: true };
+    if (cached) {
+      if (cached.expiresAt > now) {
+        this.cache.delete(url);
+        this.cache.set(url, cached);
+        return { ...cached.value, cached: true };
+      }
+      this.cache.delete(url);
     }
 
     const headers = {
@@ -88,17 +134,20 @@ export class CoinGeckoSolanaClient {
             fetchedAtUtc: new Date().toISOString(),
             data,
           };
-          this.cache.set(url, { expiresAt: now + this.cacheTtlMs, value: result });
+          this._setCache(url, { expiresAt: Date.now() + this.cacheTtlMs, value: result });
           return { ...result, cached: false };
         }
         const errBody = await res.text();
-        lastErr = `HTTP ${res.status}: ${errBody.slice(0, 160)}`;
+        lastErr = sanitizeErrorMessage(`HTTP ${res.status}: ${errBody.slice(0, 160)}`, '', this.apiKey);
         if (res.status !== 429 && res.status < 500) {
           break;
         }
       } catch (err) {
         clearTimeout(timer);
-        lastErr = err?.name === 'AbortError' ? 'Request timeout (15s)' : (err?.message || 'Network error');
+        lastErr =
+          err?.name === 'AbortError'
+            ? 'Request timeout (15s)'
+            : sanitizeErrorMessage(err?.message || 'Network error', '', this.apiKey);
       }
       if (attempt < 2) {
         await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
@@ -185,7 +234,10 @@ export class CoinGeckoSolanaClient {
       const value = body?.result?.value;
       const info = value?.data?.parsed?.info;
       if (body?.error || !info || value?.data?.parsed?.type !== 'mint') {
-        return { available: false, reason: body?.error?.message || 'Account is not a parsed SPL mint' };
+        const reason = body?.error?.message
+          ? sanitizeErrorMessage(body.error.message, rpcUrl, this.apiKey)
+          : 'Account is not a parsed SPL mint';
+        return { available: false, reason };
       }
       const rawExts = Array.isArray(info.extensions) ? info.extensions : [];
       const transferFeeExt = rawExts.find((e) => e?.extension === 'transferFeeConfig');
@@ -215,10 +267,17 @@ export class CoinGeckoSolanaClient {
       );
       const nonTransferable = rawExts.some((e) => e?.extension === 'nonTransferable');
 
+      let rpcHost = 'custom-rpc';
+      try {
+        rpcHost = new URL(rpcUrl).host;
+      } catch {
+        rpcHost = 'custom-rpc';
+      }
+
       return {
         available: true,
         source: 'solana-rpc',
-        rpcHost: new URL(rpcUrl).host,
+        rpcHost,
         programOwner: value.owner,
         tokenProgram: value.owner === TOKEN_2022_PROGRAM ? 'token-2022' : 'spl-token',
         decimals: info.decimals,
@@ -237,7 +296,10 @@ export class CoinGeckoSolanaClient {
       clearTimeout(timer);
       return {
         available: false,
-        reason: err?.name === 'AbortError' ? 'Solana RPC timeout' : (err?.message || 'Solana RPC unavailable'),
+        reason:
+          err?.name === 'AbortError'
+            ? 'Solana RPC timeout'
+            : sanitizeErrorMessage(err?.message || 'Solana RPC unavailable', rpcUrl, this.apiKey),
       };
     }
   }
@@ -306,7 +368,8 @@ export class CoinGeckoSolanaClient {
     }
 
     const outRaw = String(forward.outAmount || '0');
-    if (Number(outRaw) <= 0) {
+    const outNumFwd = Number(outRaw);
+    if (!Number.isFinite(outNumFwd) || outNumFwd <= 0) {
       return {
         available: true,
         inputMint: SOL_MINT,
@@ -316,7 +379,7 @@ export class CoinGeckoSolanaClient {
         outLamports: '0',
         roundTripLossBps: 10_000,
         honeypotSuspected: true,
-        reason: 'Forward swap returned zero output tokens',
+        reason: 'Forward swap returned zero or invalid output tokens',
         routeLabels: forward.routeLabels || [],
         forward,
         reverse: null,
@@ -325,7 +388,8 @@ export class CoinGeckoSolanaClient {
 
     const reverse = await this.getJupiterImpact(mint, SOL_MINT, outRaw);
     const routeLabels = [...new Set([...(forward.routeLabels || []), ...(reverse.routeLabels || [])])];
-    if (!reverse.available || !reverse.outAmount || Number(reverse.outAmount) <= 0) {
+    const revOutNum = Number(reverse.outAmount);
+    if (!reverse.available || !reverse.outAmount || !Number.isFinite(revOutNum) || revOutNum <= 0) {
       return {
         available: true,
         inputMint: SOL_MINT,
@@ -343,8 +407,9 @@ export class CoinGeckoSolanaClient {
     }
 
     const inNum = Number(inStr);
-    const outNum = Number(reverse.outAmount);
-    const roundTripLossBps = inNum > 0 ? Math.max(0, Math.round(((inNum - outNum) / inNum) * 10_000)) : 0;
+    const outNum = revOutNum;
+    const roundTripLossBps =
+      Number.isFinite(inNum) && inNum > 0 ? Math.max(0, Math.round(((inNum - outNum) / inNum) * 10_000)) : 0;
     const honeypotSuspected = roundTripLossBps >= 5_000;
     return {
       available: true,

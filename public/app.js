@@ -28,7 +28,8 @@ function esc(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 async function loadHealth() {
@@ -259,9 +260,10 @@ el('agent-form').addEventListener('submit', (e) => {
   const val = el('agent-input').value.trim();
   if (val) submitAgentQuery(val);
 });
-for (const chip of document.querySelectorAll('.chip')) {
+for (const chip of document.querySelectorAll('.chip[data-prompt]')) {
   chip.addEventListener('click', () => {
     const p = chip.dataset.prompt;
+    if (!p) return;
     el('agent-input').value = p;
     submitAgentQuery(p);
   });
@@ -274,8 +276,10 @@ loadWatchdog();
 el('watchdog-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const target = el('wd-target').value.trim();
-  const maxRiskScore = Number(el('wd-max-risk').value || 60);
-  const minLiquidityUsd = Number(el('wd-min-liq').value || 10000);
+  const rawRisk = el('wd-max-risk').value;
+  const rawLiq = el('wd-min-liq').value;
+  const maxRiskScore = rawRisk !== '' ? Number(rawRisk) : 60;
+  const minLiquidityUsd = rawLiq !== '' ? Number(rawLiq) : 10000;
   if (!target) return;
   await fetch('/api/watchdog/rules', {
     method: 'POST',

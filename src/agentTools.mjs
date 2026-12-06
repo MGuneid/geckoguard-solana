@@ -45,6 +45,8 @@ export class GeckoGuardAgent {
   }
 
   async scanPools(kind = 'trending', limit = 12) {
+    const parsedLimit = limit === undefined || limit === null || limit === '' ? 12 : Number(limit);
+    const safeLimit = Number.isFinite(parsedLimit) ? Math.max(1, Math.min(20, Math.trunc(parsedLimit))) : 12;
     const res = kind === 'new' ? await this.client.getNewPools(1) : await this.client.getTrendingPools(1);
     if (!res.ok) {
       return { ok: false, error: res.error, status: res.status, endpoint: res.endpoint };
@@ -57,7 +59,7 @@ export class GeckoGuardAgent {
       seenPools.add(key);
       return true;
     });
-    const pools = uniqueRaw.slice(0, Math.max(1, Math.min(20, limit))).map((raw) => {
+    const pools = uniqueRaw.slice(0, safeLimit).map((raw) => {
       const pool = normalizePool(raw, includedMap);
       const assessment = scorePoolAndToken({ pool });
       return { pool, assessment };
@@ -82,7 +84,7 @@ export class GeckoGuardAgent {
     };
   }
 
-  async inspectAddress(address) {
+  async inspectAddress(address, { skipWatchdog = false } = {}) {
     const cleanAddr = String(address || '').trim();
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanAddr)) {
       return { ok: false, status: 400, error: 'Invalid Solana base58 pool or token mint address' };
@@ -150,9 +152,10 @@ export class GeckoGuardAgent {
       onchainMint,
     });
 
-    const watchdogEval = this.watchdog.matchingRules(cleanAddr, pool).length
-      ? this.watchdog.evaluate(cleanAddr, assessment, pool)
-      : null;
+    const watchdogEval =
+      !skipWatchdog && this.watchdog.matchingRules(cleanAddr, pool).length
+        ? this.watchdog.evaluate(cleanAddr, assessment, pool)
+        : null;
 
     const tInfoAttr = tokenInfo.ok ? tokenInfo.data?.data?.attributes || {} : {};
     return {
@@ -185,17 +188,33 @@ export class GeckoGuardAgent {
   }
 
   async watchdogEvaluate({ address, maxRiskScore, minLiquidityUsd, blockVerdicts } = {}) {
-    const inspection = await this.inspectAddress(address);
+    const parseOptNum = (value) => {
+      if (value === undefined) return { provided: false, value: undefined };
+      if (typeof value === 'boolean' || value === null || (typeof value === 'string' && value.trim() === '')) {
+        return { provided: true, value: NaN };
+      }
+      return { provided: true, value: Number(value) };
+    };
+    const riskParsed = parseOptNum(maxRiskScore);
+    if (riskParsed.provided && (!Number.isFinite(riskParsed.value) || riskParsed.value < 0 || riskParsed.value > 100)) {
+      return { ok: false, status: 400, error: 'maxRiskScore must be a finite number between 0 and 100' };
+    }
+    const liqParsed = parseOptNum(minLiquidityUsd);
+    if (liqParsed.provided && (!Number.isFinite(liqParsed.value) || liqParsed.value < 0)) {
+      return { ok: false, status: 400, error: 'minLiquidityUsd must be a finite number >= 0' };
+    }
+
+    const inspection = await this.inspectAddress(address, { skipWatchdog: true });
     if (!inspection.ok) return inspection;
     const override =
-      maxRiskScore != null || minLiquidityUsd != null || blockVerdicts != null
+      riskParsed.provided || liqParsed.provided || blockVerdicts !== undefined
         ? {
             id: 'ad-hoc-policy',
             target: address,
             label: 'Evaluated Guardrail Policy',
-            maxRiskScore: Number(maxRiskScore ?? 60),
-            minLiquidityUsd: Number(minLiquidityUsd ?? 10_000),
-            blockVerdicts: Array.isArray(blockVerdicts) && blockVerdicts.length ? blockVerdicts : ['BLOCK_HIGH_RISK'],
+            maxRiskScore: riskParsed.provided ? riskParsed.value : 60,
+            minLiquidityUsd: liqParsed.provided ? liqParsed.value : 10_000,
+            blockVerdicts: Array.isArray(blockVerdicts) && blockVerdicts.length ? blockVerdicts.map(String) : ['BLOCK_HIGH_RISK'],
           }
         : null;
     const evaluation = this.watchdog.evaluate(address, inspection.assessment, inspection.pool, override);
@@ -209,7 +228,7 @@ export class GeckoGuardAgent {
   }
 
   async answerQuery(prompt) {
-    const text = String(prompt || '').trim();
+    const text = typeof prompt === 'string' ? prompt.trim() : '';
     if (!text) {
       return { ok: false, status: 400, error: 'Prompt is required' };
     }
