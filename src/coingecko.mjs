@@ -3,6 +3,8 @@ import path from 'node:path';
 
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+export const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+export const SPL_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 
 /**
  * Load key=value pairs from a local .env file without overriding existing env vars.
@@ -185,15 +187,51 @@ export class CoinGeckoSolanaClient {
       if (body?.error || !info || value?.data?.parsed?.type !== 'mint') {
         return { available: false, reason: body?.error?.message || 'Account is not a parsed SPL mint' };
       }
+      const rawExts = Array.isArray(info.extensions) ? info.extensions : [];
+      const transferFeeExt = rawExts.find((e) => e?.extension === 'transferFeeConfig');
+      const transferFeeBps =
+        Number(
+          transferFeeExt?.state?.newerTransferFee?.transferFeeBasisPoints ??
+            transferFeeExt?.state?.transferFeeBasisPoints ??
+            transferFeeExt?.state?.olderTransferFee?.transferFeeBasisPoints ??
+            0,
+        ) || 0;
+      const defaultStateExt = rawExts.find((e) => e?.extension === 'defaultAccountState');
+      const defaultFrozen = String(defaultStateExt?.state?.accountState || '').toLowerCase() === 'frozen';
+      const hasPermanentDelegate = rawExts.some(
+        (e) =>
+          e?.extension === 'permanentDelegate' &&
+          (e?.state && 'delegate' in e.state ? Boolean(e.state.delegate) : true),
+      );
+      const hasTransferHook = rawExts.some(
+        (e) =>
+          e?.extension === 'transferHook' &&
+          (e?.state && 'programId' in e.state ? Boolean(e.state.programId) : true),
+      );
+      const hasMintCloseAuthority = rawExts.some(
+        (e) =>
+          e?.extension === 'mintCloseAuthority' &&
+          (e?.state && 'closeAuthority' in e.state ? Boolean(e.state.closeAuthority) : true),
+      );
+      const nonTransferable = rawExts.some((e) => e?.extension === 'nonTransferable');
+
       return {
         available: true,
         source: 'solana-rpc',
         rpcHost: new URL(rpcUrl).host,
         programOwner: value.owner,
+        tokenProgram: value.owner === TOKEN_2022_PROGRAM ? 'token-2022' : 'spl-token',
         decimals: info.decimals,
         supplyRaw: info.supply,
         mintAuthority: info.mintAuthority ?? null,
         freezeAuthority: info.freezeAuthority ?? null,
+        extensions: rawExts.map((e) => e?.extension).filter(Boolean),
+        transferFeeBps,
+        hasPermanentDelegate,
+        hasTransferHook,
+        defaultFrozen,
+        hasMintCloseAuthority,
+        nonTransferable,
       };
     } catch (err) {
       clearTimeout(timer);
@@ -245,5 +283,81 @@ export class CoinGeckoSolanaClient {
         reason: err?.name === 'AbortError' ? 'Jupiter quote timeout' : (err?.message || 'Jupiter quote unavailable'),
       };
     }
+  }
+
+  async getJupiterRoundTrip(mint, lamports = '1000000000') {
+    const inStr = String(lamports);
+    const forward = await this.getJupiterImpact(SOL_MINT, mint, inStr);
+    if (!forward.available) {
+      return {
+        available: false,
+        reason: forward.reason || 'Forward Jupiter quote unavailable',
+        inputMint: SOL_MINT,
+        targetMint: mint,
+        inLamports: inStr,
+        tokenOutAmount: '0',
+        outLamports: '0',
+        roundTripLossBps: null,
+        honeypotSuspected: false,
+        routeLabels: forward.routeLabels || [],
+        forward,
+        reverse: null,
+      };
+    }
+
+    const outRaw = String(forward.outAmount || '0');
+    if (Number(outRaw) <= 0) {
+      return {
+        available: true,
+        inputMint: SOL_MINT,
+        targetMint: mint,
+        inLamports: inStr,
+        tokenOutAmount: outRaw,
+        outLamports: '0',
+        roundTripLossBps: 10_000,
+        honeypotSuspected: true,
+        reason: 'Forward swap returned zero output tokens',
+        routeLabels: forward.routeLabels || [],
+        forward,
+        reverse: null,
+      };
+    }
+
+    const reverse = await this.getJupiterImpact(mint, SOL_MINT, outRaw);
+    const routeLabels = [...new Set([...(forward.routeLabels || []), ...(reverse.routeLabels || [])])];
+    if (!reverse.available || !reverse.outAmount || Number(reverse.outAmount) <= 0) {
+      return {
+        available: true,
+        inputMint: SOL_MINT,
+        targetMint: mint,
+        inLamports: inStr,
+        tokenOutAmount: outRaw,
+        outLamports: '0',
+        roundTripLossBps: 10_000,
+        honeypotSuspected: true,
+        reason: reverse.reason || 'Reverse SOL quote failed or returned zero SOL (potential sell block)',
+        routeLabels,
+        forward,
+        reverse,
+      };
+    }
+
+    const inNum = Number(inStr);
+    const outNum = Number(reverse.outAmount);
+    const roundTripLossBps = inNum > 0 ? Math.max(0, Math.round(((inNum - outNum) / inNum) * 10_000)) : 0;
+    const honeypotSuspected = roundTripLossBps >= 5_000;
+    return {
+      available: true,
+      inputMint: SOL_MINT,
+      targetMint: mint,
+      inLamports: inStr,
+      tokenOutAmount: outRaw,
+      outLamports: String(reverse.outAmount),
+      roundTripLossBps,
+      honeypotSuspected,
+      routeLabels,
+      forward,
+      reverse,
+    };
   }
 }

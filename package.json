@@ -1,11 +1,12 @@
 {
   "name": "geckoguard-solana-agent",
-  "version": "1.0.0",
-  "description": "Autonomous Solana long-tail token & rug-risk agent powered by CoinGecko API + MCP tools + Jupiter quote impact checks",
+  "version": "2.0.0",
+  "description": "Autonomous Solana long-tail token & rug-risk agent powered by CoinGecko API + JSON-RPC 2.0 MCP server + Token-2022 + Jupiter round-trip checks",
   "type": "module",
   "main": "src/server.mjs",
   "scripts": {
     "start": "node src/server.mjs",
+    "mcp": "node src/mcpServer.mjs",
     "test": "node --test",
     "scan": "node src/cli.mjs"
   },

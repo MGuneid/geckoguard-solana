@@ -13,9 +13,10 @@
         <p class="subtitle">Autonomous Solana Long-Tail Risk &amp; Guardrail Agent</p>
       </div>
       <div class="topbar-right">
+        <span id="mcp-pill" class="pill pill-mcp">MCP JSON-RPC 2.0: /mcp</span>
         <span id="tier-pill" class="pill pill-neutral">Checking tier...</span>
         <a class="attribution-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
-          Data by CoinGecko API
+          Powered by CoinGecko API
         </a>
       </div>
     </header>
@@ -95,15 +96,40 @@
             <button type="submit">Inspect</button>
           </form>
           <div id="inspector-body" class="inspector-body">
-            <p class="muted">Select a row on the left to compute token metadata, 300-trade tape pressure, Jupiter execution impact, and deterministic agent guardrails.</p>
+            <p class="muted">Select a row on the left to compute token metadata, 300-trade tape pressure, Token-2022 extensions, Jupiter round-trip impact, and deterministic agent guardrails.</p>
           </div>
         </aside>
+      </section>
+
+      <section id="watchdog-panel" class="panel watchdog-panel">
+        <div class="panel-head">
+          <h2>Watchdog Policy &amp; SHA-256 Alerts</h2>
+          <span class="muted">Local in-memory rules trigger deterministic SHA-256 alert digests</span>
+        </div>
+        <div class="watchdog-grid">
+          <div>
+            <form id="watchdog-form" class="agent-form compact">
+              <input id="wd-target" type="text" placeholder="Target mint/pool address (or * for global)" required />
+              <input id="wd-max-risk" type="number" min="0" max="100" value="60" title="Max Risk Score" />
+              <input id="wd-min-liq" type="number" min="0" value="10000" title="Min Liquidity USD" />
+              <button type="submit">Add Rule</button>
+            </form>
+            <div id="wd-rules" class="kv-list"><div class="muted">No custom rules added yet (default policy: risk &gt;= 60 or liq &lt; $10k).</div></div>
+          </div>
+          <div>
+            <div class="panel-head">
+              <h4>Recent Watchdog Alerts</h4>
+              <button id="wd-eval-current" type="button" class="chip">Evaluate Selected Target</button>
+            </div>
+            <div id="wd-alerts" class="kv-list"><div class="muted">No alerts triggered in this session.</div></div>
+          </div>
+        </div>
       </section>
     </main>
 
     <footer class="footer">
-      <span>GeckoGuard — Deterministic Safety Guardrails + Live Onchain Intelligence</span>
-      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+      <span>GeckoGuard v2 — Deterministic Safety Guardrails, Token-2022 &amp; MCP JSON-RPC 2.0</span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko API</a>
     </footer>
 
     <script type="module" src="/app.js"></script>

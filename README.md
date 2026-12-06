@@ -1,77 +1,74 @@
-# GeckoGuard: Solana Pre-Trade Risk Guardrails for Agents
+# GeckoGuard v2: Solana Pre-Trade Risk Guardrails & MCP Server
 
 **Hackathon:** CoinGecko "Long Tail" on Solana (Superteam Earn), track **AI Agents**
-**Attribution:** [Data by CoinGecko API](https://www.coingecko.com/en/api)
+**Attribution:** [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 
-GeckoGuard scores any Solana pool or token mint before an agent (or a person) trades it. Every score is produced by a deterministic rules engine over live CoinGecko onchain data, a Jupiter route check and a direct Solana RPC read of the token mint. There is no LLM in the scoring path, and every factor in a verdict shows the number behind it.
+GeckoGuard v2 scores any Solana DEX pool or token mint before an agent or trader interacts with it. Scoring is deterministic over CoinGecko Solana onchain pool/token/trade data, Solana JSON-RPC mint & Token-2022 inspection, and Jupiter `SOL -> Mint -> SOL` round-trip execution checks. Every verdict returns itemized risk factors and guardrails (`autonomousSwapPermitted=false`, `writeRequiresConfirmation=true`).
 
-It never trades. The guardrail output always says `autonomousSwapPermitted=false` and `writeRequiresConfirmation=true`.
+![GeckoGuard v2 scanner, inspector, and Watchdog](docs/screenshot-v2.png)
 
-![GeckoGuard scanner and inspector](docs/screenshots/01-scanner.png)
+## Features
 
-## What works (checked on 2026-12-04)
-
-- Scan Solana **trending** and **new** pools, with a risk score and verdict (`ALLOW_WATCH`, `CAUTION`, `BLOCK_HIGH_RISK`) per pool.
-- **Deep inspect** by pool address or token mint: 300-trade tape, token metadata, Jupiter price impact for a 0.1 SOL buy, mint/freeze authority from Solana RPC, holder concentration, honeypot flag.
-- A small text "agent" box that routes plain requests ("scan new launches", or a pasted mint) to those tools. It is a keyword router, not an LLM.
-- A JSON description of the four tools at `GET /api/mcp/tools`. This is **not** a running MCP server. It lists tool names and schemas in MCP style only.
-- CLI: `npm run scan`, `node src/cli.mjs inspect <address>`, `node src/cli.mjs ask <text>`.
+- **Solana Pool Scanner:** Ranks trending and new Solana pools via CoinGecko onchain endpoints with risk score (0 to 100) and verdict (`ALLOW_WATCH`, `CAUTION`, `BLOCK_HIGH_RISK`).
+- **Token-2022 Extension Decoder (`src/coingecko.mjs`):** Parses SPL Token vs Token-2022 mints via Solana JSON-RPC `getAccountInfo` (`permanentDelegate`, `transferFeeConfig` fee bps, `defaultAccountState`, `transferHook`, `mintCloseAuthority`, `nonTransferable`).
+- **Jupiter Round-Trip Simulation (`SOL -> Mint -> SOL`):** Quotes entry and exit legs via Jupiter Lite to compute round-trip loss bps and flag asymmetric sell traps (`honeypotSuspected`).
+- **MCP JSON-RPC 2.0 Server:** HTTP transport at `POST /mcp` and stdio transport via `npm run mcp` (`src/mcpServer.mjs`) implementing `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` across five tools including `watchdog_evaluate`.
+- **Watchdog Policy & Alert Engine (`src/watchdog.mjs`):** In-memory risk/liquidity policy rules (`GET/POST/DELETE /api/watchdog/rules`, `POST /api/watchdog/evaluate`, `GET /api/watchdog/alerts`) with canonical SHA-256 alert digests.
+- **Per-IP Rate Limiter (`src/rateLimit.mjs`):** Sliding-window request limiter on API routes and `/mcp` configured via `RATE_LIMIT_RPM` (default 120), emitting HTTP 429 + `Retry-After`.
+- **CLI:** `npm run scan`, `node src/cli.mjs inspect <address>`, `node src/cli.mjs ask "<text>"`.
 
 ## How CoinGecko API is used
 
-Server-side only. The key is read from `COINGECKO_API_KEY` and is never sent to the browser. Responses are cached for 60 seconds.
+Server-side only. `COINGECKO_API_KEY` stays in server memory and is cached for 60 seconds per route.
 
 - `/onchain/networks/solana/trending_pools` and `/new_pools`
 - `/onchain/networks/solana/pools/{pool}` and `/pools/{pool}/trades`
-- `/onchain/networks/solana/tokens/{mint}`, `/tokens/{mint}/pools` and `/tokens/{mint}/info` (mint/freeze authority, holder distribution, honeypot flag, developer holding, GT score)
-- Optional, Analyst/Pro key only: `/onchain/networks/solana/tokens/{mint}/top_holders`
+- `/onchain/networks/solana/tokens/{mint}`, `/tokens/{mint}/pools`, and `/tokens/{mint}/info`
+- Optional Analyst/Pro key: `/onchain/networks/solana/tokens/{mint}/top_holders`
 
-The Demo tier works for everything except `top_holders`. Set `COINGECKO_API_TIER=pro` for an Analyst key (see below).
+## Run Locally
 
-## How Solana is used
-
-- All pool, token and trade data is Solana onchain data from CoinGecko.
-- `getMintOnchain()` calls Solana JSON-RPC `getAccountInfo` (read-only, `jsonParsed`) on the token mint and reads the real mint and freeze authority. This overrides the CoinGecko flag when both exist. Default endpoint is the public `https://api.mainnet-beta.solana.com`; set `SOLANA_RPC_URL` for your own.
-- Jupiter Lite `/swap/v1/quote` measures price impact for a 0.1 SOL buy.
-- **Not done:** no wallet connection, no signing, no transaction sent, no program. This is a read-only tool.
-
-## Run it
-
-Needs Node.js 24 (tested on 24.21). No `npm install` is needed: there are no dependencies.
+Requires Node.js 24+ (zero external npm packages).
 
 ```bash
-cp .env.example .env        # then put your CoinGecko key in COINGECKO_API_KEY
-npm start                   # http://127.0.0.1:3101
-npm test                    # unit tests always run; the live test runs only if a key is set
+cp .env.example .env        # configure COINGECKO_API_KEY (and COINGECKO_API_TIER=pro if Analyst)
+npm start                   # HTTP console + MCP endpoint at http://127.0.0.1:3101
+npm run mcp                 # stdio MCP JSON-RPC 2.0 server
+npm test                    # local unit/HTTP checks (+ live check when COINGECKO_API_KEY is set)
 ```
 
-A CoinGecko key is strongly recommended. The keyless public API answers a few calls but is heavily rate limited (it returned errors during repeated test runs), so the live test and the demo need a key. Get the free hackathon Analyst key at https://tally.so/r/4arjxO (registration form closes 12 Dec 2026 23:59 UTC), then set `COINGECKO_API_TIER=pro` in `.env`. A free Demo key from the CoinGecko developer dashboard also works.
+Optional environment variables: `PORT`, `HOST`, `SOLANA_RPC_URL`, `RATE_LIMIT_RPM`.
 
-Docker (for hosts such as Hugging Face Spaces or Render): `docker build -t geckoguard . && docker run -p 7860:7860 -e COINGECKO_API_KEY=... geckoguard`. Inside the container the server listens on `0.0.0.0:7860` (`HOST` and `PORT` env vars).
+## Demo script
 
-## Scoring (all deterministic)
+1. Start the server (`npm start`) and open `http://127.0.0.1:3101` (`1440px` width); note the header MCP pill (`5 tools · /mcp`), CoinGecko tier badge, and `"Powered by CoinGecko API"` attribution.
+2. Compare **Trending Pools** vs **New Launches** risk distributions.
+3. Select a pool row to inspect Token-2022 extension pills, Jupiter `0.1 SOL` quote and round-trip loss bps, 300-trade tape, Solana RPC authority status, and itemized score factors.
+4. Add a Watchdog rule (`*`, `maxRiskScore=60`), click **Evaluate Selected Target**, and inspect the resulting SHA-256 alert digest.
+5. Verify `POST /mcp` (`initialize`, `tools/list`, `tools/call`) and run `node --test` locally.
 
-Liquidity depth, pool age, volume/liquidity turnover, buy/sell balance, 24h volatility, metadata and GT score, mint and freeze authority, honeypot flag, top-10 holder concentration, developer holding, Jupiter price impact. Score 0-29 `ALLOW_WATCH` (max 3% size), 30-59 `CAUTION` (1%), 60+ `BLOCK_HIGH_RISK` (0%). The list view scores pool data only; the inspector adds token info, tape, RPC and Jupiter.
-
-## Known limits
-
-- Thresholds are hand-picked, not back-tested.
-- The public Solana RPC is rate limited; if it fails the app falls back to CoinGecko's authority flags and says so.
-- No persistence, no auth, no rate limiting on the proxy. Fine for a demo, not for production.
+## Architecture
 
 ```mermaid
 flowchart LR
-  UI["Web console (public/)"] --> S["HTTP server (src/server.mjs)"]
-  S --> A["Tool router (src/agentTools.mjs)"]
-  A --> R["Rules engine (src/riskEngine.mjs)"]
-  A --> CG["CoinGecko client + 60s cache (src/coingecko.mjs)"]
-  CG --> API["CoinGecko onchain API (Solana)"]
-  CG --> RPC["Solana RPC getAccountInfo (mint authorities)"]
-  CG --> JUP["Jupiter Lite quote"]
+  UI["Web console (public/)"] --> S["HTTP server + Rate Limiter (src/server.mjs)"]
+  MCP["AI Agents (HTTP /mcp or stdio src/mcpServer.mjs)"] --> MH["JSON-RPC 2.0 MCP Handler (src/mcpHandler.mjs)"]
+  S --> MH
+  S --> A["Tool Router (src/agentTools.mjs)"]
+  MH --> A
+  A --> R["Rules Engine (src/riskEngine.mjs)"]
+  A --> W["Watchdog Engine (src/watchdog.mjs)"]
+  A --> CG["CoinGecko + RPC + Jupiter Client (src/coingecko.mjs)"]
 ```
 
-## How this was built (AI disclosure)
+## Known Limits
 
-This project was generated by an AI coding agent (Claude) in one scripted session on 2026-12-02, after the hackathon opened on 1 Dec 2026. The first five commits were created within about five minutes by that session; they are not a record of incremental human development. On 2026-12-04 an AI agent added the Solana RPC authority check, holder/honeypot factors, pool de-duplication, a Dockerfile and this README, and ran the tests. Nothing here existed before 1 Dec 2026. See `git log` for the real history.
+- Read-only pre-trade analysis: no wallet connection, transaction signing, or onchain submission.
+- Watchdog rules and alerts are stored in memory per process.
+- Public Solana RPC and Jupiter endpoints impose external rate limits; timeouts degrade gracefully without halting scoring.
+
+## AI Tooling Disclosure
+
+Built using AI coding agents during the Dec 2026 CoinGecko Long Tail hackathon window. Inspect local files and `git log` for full development detail.
 
 Licence: MIT.

@@ -25,7 +25,7 @@ async function main() {
     console.error('Scan failed:', out.error);
     process.exit(1);
   }
-  console.log(`GeckoGuard Solana Scan (${kind}) — Data by CoinGecko API`);
+  console.log(`GeckoGuard Solana Scan (${kind}) — Powered by CoinGecko API`);
   console.table(
     out.pools.map(({ pool, assessment }) => ({
       Pair: pool.name,

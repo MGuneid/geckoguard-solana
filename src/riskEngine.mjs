@@ -87,6 +87,7 @@ export function scorePoolAndToken({
   tokenInfo = null,
   trades = null,
   jupiterQuote = null,
+  jupiterRoundTrip = null,
   onchainMint = null,
   nowMs = Date.now(),
 }) {
@@ -224,6 +225,43 @@ export function scorePoolAndToken({
     addFactor('developer', 'Large Developer Holding', 8, 'medium', `Developer wallet holds ${devPct.toFixed(1)}% of supply`);
   }
 
+  // 6c. Token-2022 Extensions Risk Factors
+  if (onchainMint?.available && onchainMint.tokenProgram === 'token-2022') {
+    if (onchainMint.hasPermanentDelegate) {
+      addFactor(
+        't22_permanent_delegate',
+        'Token-2022 Permanent Delegate',
+        25,
+        'high',
+        'Permanent delegate extension can transfer or burn tokens from any holder wallet',
+      );
+    }
+    if (onchainMint.defaultFrozen) {
+      addFactor(
+        't22_default_frozen',
+        'Token-2022 Default Frozen',
+        20,
+        'high',
+        'New holder token accounts initialize in a frozen state by default',
+      );
+    }
+    const feeBps = Number(onchainMint.transferFeeBps || 0);
+    if (feeBps >= 500) {
+      addFactor('t22_transfer_fee', 'High Token-2022 Transfer Fee', 15, 'high', `Transfer fee ${feeBps} bps (${(feeBps / 100).toFixed(2)}%)`);
+    } else if (feeBps >= 100) {
+      addFactor('t22_transfer_fee', 'Token-2022 Transfer Fee', 5, 'medium', `Transfer fee ${feeBps} bps (${(feeBps / 100).toFixed(2)}%)`);
+    }
+    if (onchainMint.hasTransferHook) {
+      addFactor('t22_transfer_hook', 'Token-2022 Transfer Hook', 12, 'medium', 'Custom transfer hook program runs on every token transfer');
+    }
+    if (onchainMint.hasMintCloseAuthority) {
+      addFactor('t22_mint_close', 'Token-2022 Mint Close Authority', 10, 'medium', 'Mint carries an active close authority');
+    }
+    if (onchainMint.nonTransferable) {
+      addFactor('t22_non_transferable', 'Token-2022 Non-Transferable', 10, 'medium', 'Token mint is marked non-transferable');
+    }
+  }
+
   // 7. Jupiter Execution Slippage / Routing Check
   if (jupiterQuote) {
     if (!jupiterQuote.available) {
@@ -234,6 +272,32 @@ export function scorePoolAndToken({
       addFactor('jupiter', 'Moderate Jupiter Price Impact', 5, 'medium', `${jupiterQuote.priceImpactBps} bps impact on test route`);
     } else {
       addFactor('jupiter', 'Clean Jupiter Route', 0, 'pass', `${jupiterQuote.priceImpactBps} bps impact across ${jupiterQuote.routeHops} hop(s)`);
+    }
+  }
+
+  // 7b. Jupiter Round-Trip Simulation (SOL -> mint -> SOL)
+  if (jupiterRoundTrip?.available) {
+    const loss = Number(jupiterRoundTrip.roundTripLossBps ?? 0);
+    if (jupiterRoundTrip.honeypotSuspected) {
+      addFactor(
+        'jupiter_roundtrip',
+        'Round-Trip Honeypot / Asymmetric Sell Trap',
+        35,
+        'high',
+        jupiterRoundTrip.reason || `Round-trip loss ${loss} bps (SOL -> token -> SOL)`,
+      );
+    } else if (loss >= 1500) {
+      addFactor('jupiter_roundtrip', 'Severe Round-Trip Loss', 20, 'high', `Round-trip loss ${loss} bps (SOL -> token -> SOL)`);
+    } else if (loss >= 500) {
+      addFactor('jupiter_roundtrip', 'Elevated Round-Trip Loss', 10, 'medium', `Round-trip loss ${loss} bps (SOL -> token -> SOL)`);
+    } else if (loss < 200) {
+      addFactor(
+        'jupiter_roundtrip',
+        'Clean Round-Trip Symmetry',
+        0,
+        'pass',
+        `Round-trip loss ${loss} bps across ${(jupiterRoundTrip.routeLabels || []).join(' → ') || 'Jupiter'}`,
+      );
     }
   }
 
@@ -267,6 +331,7 @@ export function scorePoolAndToken({
     },
     tapeSummary: tape,
     jupiterQuote,
+    jupiterRoundTrip,
     onchainMint,
     factors,
   };

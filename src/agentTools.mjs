@@ -1,5 +1,6 @@
 import { SOL_MINT } from './coingecko.mjs';
 import { buildIncludedMap, normalizePool, scorePoolAndToken } from './riskEngine.mjs';
+import { WatchdogEngine } from './watchdog.mjs';
 
 export const MCP_TOOL_DEFINITIONS = [
   {
@@ -14,7 +15,7 @@ export const MCP_TOOL_DEFINITIONS = [
   },
   {
     name: 'inspect_solana_pool_or_mint',
-    description: 'Deep-inspect a Solana pool or token mint using CoinGecko token data, metadata, 300-trade tape, optional Pro top_holders, and Jupiter price-impact quote.',
+    description: 'Deep-inspect a Solana pool or token mint using CoinGecko token data, metadata, 300-trade tape, Token-2022 extensions, Jupiter round-trip simulation, and Solana RPC authorities.',
     inputSchema: { type: 'object', properties: { address: { type: 'string' } }, required: ['address'] },
   },
   {
@@ -22,11 +23,25 @@ export const MCP_TOOL_DEFINITIONS = [
     description: 'Natural-language agent dispatcher that routes user intent to live CoinGecko tools and enforces read/write safety guardrails.',
     inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
   },
+  {
+    name: 'watchdog_evaluate',
+    description: 'Evaluate a Solana pool or mint against Watchdog risk policies and produce deterministic SHA-256 alert digests if thresholds breach.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string' },
+        maxRiskScore: { type: 'number', default: 60 },
+        minLiquidityUsd: { type: 'number', default: 10000 },
+      },
+      required: ['address'],
+    },
+  },
 ];
 
 export class GeckoGuardAgent {
-  constructor(client) {
+  constructor(client, { watchdog = null } = {}) {
     this.client = client;
+    this.watchdog = watchdog || new WatchdogEngine();
   }
 
   async scanPools(kind = 'trending', limit = 12) {
@@ -97,14 +112,31 @@ export class GeckoGuardAgent {
     }
 
     const pool = normalizePool(rawPool, includedMap);
-    const [tokenData, tokenInfo, trades, topHolders, jupiterQuote, onchainMint] = await Promise.all([
+    const runRoundTrip = async () => {
+      if (pool.baseMint === SOL_MINT) {
+        return { roundTrip: { available: false, reason: 'Base token is wrapped SOL itself' }, quote: { available: false, reason: 'Base token is wrapped SOL itself' } };
+      }
+      if (typeof this.client.getJupiterRoundTrip === 'function') {
+        const roundTrip = await this.client.getJupiterRoundTrip(pool.baseMint, '100000000');
+        const quote = roundTrip.forward || {
+          available: roundTrip.available,
+          reason: roundTrip.reason,
+          priceImpactBps: roundTrip.forward?.priceImpactBps ?? 0,
+          routeHops: roundTrip.forward?.routeHops ?? 0,
+          routeLabels: roundTrip.routeLabels || [],
+        };
+        return { roundTrip, quote };
+      }
+      const quote = await this.client.getJupiterImpact(SOL_MINT, pool.baseMint, '100000000');
+      return { roundTrip: null, quote };
+    };
+
+    const [tokenData, tokenInfo, trades, topHolders, jupResult, onchainMint] = await Promise.all([
       this.client.getTokenData(pool.baseMint),
       this.client.getTokenInfo(pool.baseMint),
       this.client.getPoolTrades(pool.poolAddress),
       this.client.getTopHolders(pool.baseMint),
-      pool.baseMint === SOL_MINT
-        ? Promise.resolve({ available: false, reason: 'Base token is wrapped SOL itself' })
-        : this.client.getJupiterImpact(SOL_MINT, pool.baseMint, '100000000'), // 0.1 SOL test route
+      runRoundTrip(),
       this.client.getMintOnchain(pool.baseMint),
     ]);
 
@@ -113,9 +145,14 @@ export class GeckoGuardAgent {
       tokenData: tokenData.ok ? tokenData.data : null,
       tokenInfo: tokenInfo.ok ? tokenInfo.data : null,
       trades: trades.ok ? trades.data : null,
-      jupiterQuote,
+      jupiterQuote: jupResult.quote,
+      jupiterRoundTrip: jupResult.roundTrip,
       onchainMint,
     });
+
+    const watchdogEval = this.watchdog.matchingRules(cleanAddr, pool).length
+      ? this.watchdog.evaluate(cleanAddr, assessment, pool)
+      : null;
 
     const tInfoAttr = tokenInfo.ok ? tokenInfo.data?.data?.attributes || {} : {};
     return {
@@ -143,6 +180,31 @@ export class GeckoGuardAgent {
       },
       topHolders,
       assessment,
+      watchdog: watchdogEval,
+    };
+  }
+
+  async watchdogEvaluate({ address, maxRiskScore, minLiquidityUsd, blockVerdicts } = {}) {
+    const inspection = await this.inspectAddress(address);
+    if (!inspection.ok) return inspection;
+    const override =
+      maxRiskScore != null || minLiquidityUsd != null || blockVerdicts != null
+        ? {
+            id: 'ad-hoc-policy',
+            target: address,
+            label: 'Evaluated Guardrail Policy',
+            maxRiskScore: Number(maxRiskScore ?? 60),
+            minLiquidityUsd: Number(minLiquidityUsd ?? 10_000),
+            blockVerdicts: Array.isArray(blockVerdicts) && blockVerdicts.length ? blockVerdicts : ['BLOCK_HIGH_RISK'],
+          }
+        : null;
+    const evaluation = this.watchdog.evaluate(address, inspection.assessment, inspection.pool, override);
+    return {
+      ok: true,
+      address,
+      pool: inspection.pool,
+      assessment: inspection.assessment,
+      evaluation,
     };
   }
 

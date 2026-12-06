@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { CoinGeckoSolanaClient } from '../src/coingecko.mjs';
+import { CoinGeckoSolanaClient, TOKEN_2022_PROGRAM } from '../src/coingecko.mjs';
 import { scorePoolAndToken } from '../src/riskEngine.mjs';
 import { createGeckoGuardServer } from '../src/server.mjs';
+import { WatchdogEngine } from '../src/watchdog.mjs';
+import { createMcpHandler } from '../src/mcpHandler.mjs';
+import { GeckoGuardAgent } from '../src/agentTools.mjs';
 
 test('deterministic risk engine gives ALLOW_WATCH to deep seasoned verified pool', () => {
   const now = Date.parse('2026-12-02T12:00:00Z');
@@ -83,13 +86,13 @@ test('live HTTP integration serves CoinGecko attribution and live Solana trendin
     const htmlRes = await fetch(`${base}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /Data by CoinGecko API/);
+    assert.match(html, /Powered by CoinGecko API/);
 
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
     const healthJson = await healthRes.json();
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.attribution, 'Data by CoinGecko API');
+    assert.equal(healthJson.attribution, 'Powered by CoinGecko API');
 
     const scanRes = await fetch(`${base}/api/scan/trending?limit=5`);
     assert.equal(scanRes.status, 200);
@@ -148,4 +151,418 @@ test('getMintOnchain parses a jsonParsed SPL mint account from Solana RPC', asyn
   assert.equal(out.available, true);
   assert.equal(out.mintAuthority, null);
   assert.equal(out.freezeAuthority, 'F1');
+});
+
+test('getMintOnchain decodes Token-2022 extensions cleanly', async () => {
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      result: {
+        value: {
+          owner: TOKEN_2022_PROGRAM,
+          data: {
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 9,
+                supply: '500000',
+                mintAuthority: null,
+                freezeAuthority: null,
+                extensions: [
+                  { extension: 'permanentDelegate', state: { delegate: 'Del111' } },
+                  { extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 650 } } },
+                  { extension: 'defaultAccountState', state: { accountState: 'frozen' } },
+                  { extension: 'transferHook', state: { programId: 'Hook111' } },
+                  { extension: 'mintCloseAuthority', state: { closeAuthority: 'Cls111' } },
+                ],
+              },
+            },
+          },
+        },
+      },
+    }),
+  });
+  const client = new CoinGeckoSolanaClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const out = await client.getMintOnchain('Token2022Mint1111111111111111111111111111111');
+  assert.equal(out.tokenProgram, 'token-2022');
+  assert.equal(out.hasPermanentDelegate, true);
+  assert.equal(out.transferFeeBps, 650);
+  assert.equal(out.defaultFrozen, true);
+  assert.equal(out.hasTransferHook, true);
+  assert.equal(out.hasMintCloseAuthority, true);
+  assert.deepEqual(out.extensions, [
+    'permanentDelegate',
+    'transferFeeConfig',
+    'defaultAccountState',
+    'transferHook',
+    'mintCloseAuthority',
+  ]);
+});
+
+test('scorePoolAndToken penalizes dangerous Token-2022 extensions', () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const res = scorePoolAndToken({
+    nowMs: now,
+    pool: { reserveUsd: 500_000, poolCreatedAt: '2026-01-01T00:00:00Z', volume24hUsd: 200_000, tx24hBuys: 200, tx24hSells: 180, priceChange24hPct: 3, coingeckoCoinId: 'x' },
+    onchainMint: {
+      available: true,
+      tokenProgram: 'token-2022',
+      mintAuthority: null,
+      freezeAuthority: null,
+      hasPermanentDelegate: true,
+      defaultFrozen: true,
+      transferFeeBps: 500,
+      hasTransferHook: true,
+      hasMintCloseAuthority: true,
+    },
+  });
+  const ids = res.factors.filter((f) => f.points > 0).map((f) => f.id);
+  for (const id of ['t22_permanent_delegate', 't22_default_frozen', 't22_transfer_fee', 't22_transfer_hook', 't22_mint_close']) {
+    assert.ok(ids.includes(id), `expected factor ${id}`);
+  }
+  assert.equal(res.verdict, 'BLOCK_HIGH_RISK');
+});
+
+test('scorePoolAndToken ignores revoked null Token-2022 delegate', async () => {
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      result: {
+        value: {
+          owner: TOKEN_2022_PROGRAM,
+          data: {
+            parsed: {
+              type: 'mint',
+              info: {
+                decimals: 6,
+                supply: '100',
+                mintAuthority: null,
+                freezeAuthority: null,
+                extensions: [{ extension: 'permanentDelegate', state: { delegate: null } }],
+              },
+            },
+          },
+        },
+      },
+    }),
+  });
+  const client = new CoinGeckoSolanaClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const mintInfo = await client.getMintOnchain('RevokedDelMint111111111111111111111111111111');
+  assert.equal(mintInfo.hasPermanentDelegate, false);
+});
+
+test('getJupiterRoundTrip measures normal round-trip symmetry and asymmetric trap', async () => {
+  const cleanFetch = async (url) => {
+    const u = new URL(url);
+    const isBuy = u.searchParams.get('inputMint').startsWith('So11');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        inAmount: isBuy ? '100000000' : '5000000',
+        outAmount: isBuy ? '5000000' : '99400000',
+        priceImpactPct: '0.001',
+        routePlan: [{ swapInfo: { label: isBuy ? 'Orca' : 'Raydium' } }],
+      }),
+    };
+  };
+  const cleanClient = new CoinGeckoSolanaClient({ fetchImpl: cleanFetch, apiKey: 'unit-test-key' });
+  const sym = await cleanClient.getJupiterRoundTrip('MintSym1111111111111111111111111111111111111', '100000000');
+  assert.equal(sym.available, true);
+  assert.equal(sym.roundTripLossBps, 60);
+  assert.equal(sym.honeypotSuspected, false);
+  assert.deepEqual(sym.routeLabels, ['Orca', 'Raydium']);
+
+  const trapFetch = async (url) => {
+    const u = new URL(url);
+    const isBuy = u.searchParams.get('inputMint').startsWith('So11');
+    return isBuy
+      ? { ok: true, status: 200, json: async () => ({ inAmount: '100000000', outAmount: '9000', priceImpactPct: '0.01', routePlan: [] }) }
+      : { ok: false, status: 400, json: async () => ({}) };
+  };
+  const trapClient = new CoinGeckoSolanaClient({ fetchImpl: trapFetch, apiKey: 'unit-test-key' });
+  const trap = await trapClient.getJupiterRoundTrip('MintTrap111111111111111111111111111111111111', '100000000');
+  assert.equal(trap.available, true);
+  assert.equal(trap.honeypotSuspected, true);
+  assert.equal(trap.roundTripLossBps, 10000);
+});
+
+test('scorePoolAndToken scores Jupiter round-trip honeypot and clean pass factor', () => {
+  const base = {
+    nowMs: Date.parse('2026-12-06T12:00:00Z'),
+    pool: { reserveUsd: 500_000, poolCreatedAt: '2026-01-01T00:00:00Z', volume24hUsd: 200_000, tx24hBuys: 200, tx24hSells: 180, priceChange24hPct: 2, coingeckoCoinId: 'sol-ok' },
+    tokenInfo: { data: { attributes: { gt_score: 85, websites: ['https://example.org'] } } },
+  };
+  const bad = scorePoolAndToken({ ...base, jupiterRoundTrip: { available: true, roundTripLossBps: 7500, honeypotSuspected: true, routeLabels: ['PoolA'] } });
+  const badFactor = bad.factors.find((f) => f.id === 'jupiter_roundtrip');
+  assert.equal(badFactor.points, 35);
+
+  const ok = scorePoolAndToken({ ...base, jupiterRoundTrip: { available: true, roundTripLossBps: 40, honeypotSuspected: false, routeLabels: ['Orca'] } });
+  const okFactor = ok.factors.find((f) => f.id === 'jupiter_roundtrip');
+  assert.equal(okFactor.points, 0);
+  assert.equal(okFactor.severity, 'pass');
+});
+
+test('WatchdogEngine produces deterministic 64-hex SHA-256 digests and enforces bounded ring buffer', () => {
+  const wd = new WatchdogEngine({ maxAlerts: 10 });
+  const rule = wd.addRule({ target: 'Pool111', maxRiskScore: 50, minLiquidityUsd: 20_000 });
+  assert.equal(wd.listRules().length, 1);
+
+  const ev1 = wd.evaluate('Pool111', { riskScore: 72, verdict: 'BLOCK_HIGH_RISK' }, { name: 'Bad/SOL', poolAddress: 'Pool111', baseMint: 'Mint1', reserveUsd: 5000 });
+  const ev2 = wd.evaluate('Pool111', { riskScore: 72, verdict: 'BLOCK_HIGH_RISK' }, { name: 'Bad/SOL', poolAddress: 'Pool111', baseMint: 'Mint1', reserveUsd: 5000 });
+  assert.equal(ev1.triggered, true);
+  assert.match(ev1.alerts[0].sha256, /^[0-9a-f]{64}$/);
+  assert.equal(ev1.alerts[0].sha256, ev2.alerts[0].sha256);
+
+  for (let i = 0; i < 15; i += 1) {
+    wd.evaluate('Pool111', { riskScore: 80 + (i % 5), verdict: 'BLOCK_HIGH_RISK' }, { reserveUsd: 100 });
+  }
+  assert.equal(wd.listAlerts(50).length, 10);
+  assert.equal(wd.removeRule(rule.id).removed, true);
+});
+
+test('MCP JSON-RPC 2.0 handler answers initialize, notification, ping, tools/list, and unknown method -32601', async () => {
+  const agent = new GeckoGuardAgent(new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' }));
+  const mcp = createMcpHandler({ agent, version: '2.0.0' });
+
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.equal(init.status, 200);
+  assert.equal(init.body.result.protocolVersion, '2024-11-05');
+  assert.equal(init.body.result.serverInfo.version, '2.0.0');
+
+  const notif = await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(notif.status, 202);
+  assert.equal(notif.body, null);
+
+  const ping = await mcp({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  assert.deepEqual(ping.body.result, {});
+
+  const list = await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+  assert.equal(list.body.result.tools.length, 5);
+  assert.ok(list.body.result.tools.some((t) => t.name === 'watchdog_evaluate'));
+
+  const missing = await mcp({ jsonrpc: '2.0', id: 4, method: 'no/such/method' });
+  assert.equal(missing.body.error.code, -32601);
+});
+
+test('MCP JSON-RPC 2.0 tools/call dispatches scan_trending_solana_pools cleanly', async () => {
+  const fakeAgent = {
+    scanPools: async (kind, limit) => ({ ok: true, kind, limit, summary: { total: 1 }, pools: [] }),
+    watchdogEvaluate: async (args) => ({ ok: true, address: args.address, evaluation: { triggered: false } }),
+  };
+  const mcp = createMcpHandler({ agent: fakeAgent });
+  const callRes = await mcp({
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'tools/call',
+    params: { name: 'scan_trending_solana_pools', arguments: { limit: 3 } },
+  });
+  assert.equal(callRes.body.result.isError, false);
+  const parsed = JSON.parse(callRes.body.result.content[0].text);
+  assert.equal(parsed.limit, 3);
+
+  const wdRes = await mcp({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/call',
+    params: { name: 'watchdog_evaluate', arguments: { address: 'Pool111' } },
+  });
+  assert.equal(JSON.parse(wdRes.body.result.content[0].text).address, 'Pool111');
+});
+
+test('Server per-IP rate limiter enforces 429 with Retry-After and resets via nowFn', async () => {
+  let fakeNow = 1_000_000;
+  const client = new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' });
+  const server = createGeckoGuardServer({ client, rateLimitRpm: 2, nowFn: () => fakeNow });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const r1 = await fetch(`${base}/api/health`);
+    const r2 = await fetch(`${base}/api/health`);
+    const r3 = await fetch(`${base}/api/health`);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 429);
+    assert.ok(Number(r3.headers.get('retry-after')) >= 1);
+
+    fakeNow += 61_000;
+    const r4 = await fetch(`${base}/api/health`);
+    assert.equal(r4.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('Server REST Watchdog & POST /mcp routes work end-to-end with mocked agent', async () => {
+  const wd = new WatchdogEngine();
+  const fakeClient = new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' });
+  const fakeAgent = {
+    watchdog: wd,
+    scanPools: async () => ({ ok: true, pools: [] }),
+    inspectAddress: async (address) => ({
+      ok: true,
+      pool: { name: 'RISKY/SOL', poolAddress: address, baseMint: 'MintRisk111111111111111111111111111111111111', reserveUsd: 2000 },
+      assessment: { riskScore: 88, verdict: 'BLOCK_HIGH_RISK', factors: [], guardrails: {} },
+    }),
+    answerQuery: async () => ({ ok: true, reply: 'ok' }),
+    watchdogEvaluate: async ({ address }) => {
+      const insp = await fakeAgent.inspectAddress(address);
+      return { ok: true, address, pool: insp.pool, assessment: insp.assessment, evaluation: wd.evaluate(address, insp.assessment, insp.pool) };
+    },
+  };
+  const server = createGeckoGuardServer({ client: fakeClient, agent: fakeAgent, watchdog: wd });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const health = await (await fetch(`${base}/api/health`)).json();
+    assert.equal(health.attribution, 'Powered by CoinGecko API');
+    assert.equal(health.version, '2.0.0');
+
+    const postRule = await fetch(`${base}/api/watchdog/rules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: '*', maxRiskScore: 55, minLiquidityUsd: 5000 }),
+    });
+    assert.equal(postRule.status, 201);
+    const { rule } = await postRule.json();
+
+    const evalRes = await fetch(`${base}/api/watchdog/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: 'PoolRisk11111111111111111111111111111111111' }),
+    });
+    assert.equal(evalRes.status, 200);
+    const evalJson = await evalRes.json();
+    assert.equal(evalJson.evaluation.triggered, true);
+    assert.match(evalJson.evaluation.alerts[0].sha256, /^[0-9a-f]{64}$/);
+
+    const alertsJson = await (await fetch(`${base}/api/watchdog/alerts`)).json();
+    assert.equal(alertsJson.alerts.length, 1);
+
+    const mcpTools = await (
+      await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' }),
+      })
+    ).json();
+    assert.equal(mcpTools.result.tools.length, 5);
+
+    const del = await fetch(`${base}/api/watchdog/rules/${encodeURIComponent(rule.id)}`, { method: 'DELETE' });
+    assert.equal(del.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('Mocked /api/inspect/:addr propagates Token-2022 extensions and Jupiter round-trip data', async () => {
+  const poolAddr = 'Poo1Test11111111111111111111111111111111111';
+  const mintAddr = 'MintTest22222222222222222222222222222222222';
+  const fakeFetch = async (url) => {
+    const s = String(url);
+    if (s.includes(`/pools/${poolAddr}/trades`)) {
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: [] }) };
+    }
+    if (s.includes(`/pools/${poolAddr}`)) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          data: {
+            id: `solana_${poolAddr}`,
+            attributes: {
+              name: 'T22 / SOL',
+              address: poolAddr,
+              reserve_in_usd: '400000',
+              pool_created_at: '2026-01-01T00:00:00Z',
+              base_token_price_usd: '0.5',
+              volume_usd: { h24: '150000' },
+              transactions: { h24: { buys: 80, sells: 70 } },
+              price_change_percentage: { h24: '2.5' },
+            },
+            relationships: {
+              dex: { data: { id: 'raydium' } },
+              base_token: { data: { id: `solana_${mintAddr}` } },
+              quote_token: { data: { id: 'solana_So11111111111111111111111111111111111111112' } },
+            },
+          },
+          included: [{ id: 'raydium', attributes: { name: 'Raydium' } }],
+        }),
+      };
+    }
+    if (s.includes(`/tokens/${mintAddr}/info`) || s.includes(`/tokens/${mintAddr}`)) {
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: { attributes: { gt_score: 70, websites: ['https://example.org'] } } }) };
+    }
+    if (s.includes('lite-api.jup.ag')) {
+      const u = new URL(s);
+      const isBuy = u.searchParams.get('inputMint').startsWith('So11');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          inAmount: isBuy ? '100000000' : '1000000',
+          outAmount: isBuy ? '1000000' : '99000000',
+          priceImpactPct: '0.002',
+          routePlan: [{ swapInfo: { label: 'Raydium' } }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        result: {
+          value: {
+            owner: TOKEN_2022_PROGRAM,
+            data: {
+              parsed: {
+                type: 'mint',
+                info: {
+                  decimals: 6,
+                  supply: '1000000',
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  extensions: [{ extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 250 } } }],
+                },
+              },
+            },
+          },
+        },
+      }),
+    };
+  };
+
+  const client = new CoinGeckoSolanaClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const server = createGeckoGuardServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const out = await (await fetch(`${base}/api/inspect/${poolAddr}`)).json();
+    assert.equal(out.ok, true);
+    assert.equal(out.assessment.onchainMint.tokenProgram, 'token-2022');
+    assert.equal(out.assessment.onchainMint.transferFeeBps, 250);
+    assert.equal(out.assessment.jupiterRoundTrip.roundTripLossBps, 100);
+  } finally {
+    server.close();
+  }
+});
+
+test('HTML attribution badge and footer match Powered by CoinGecko API', async () => {
+  const client = new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' });
+  const server = createGeckoGuardServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const html = await (await fetch(`http://127.0.0.1:${server.address().port}/`)).text();
+    assert.match(html, /Powered by CoinGecko API/);
+    assert.equal(html.includes('Data by CoinGecko API'), false);
+  } finally {
+    server.close();
+  }
 });

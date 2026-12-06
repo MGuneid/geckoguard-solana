@@ -1,4 +1,4 @@
-const state = { kind: 'trending', pools: [] };
+const state = { kind: 'trending', pools: [], selectedAddr: null };
 
 const el = (id) => document.getElementById(id);
 
@@ -32,8 +32,13 @@ function esc(str) {
 }
 
 async function loadHealth() {
-  const res = await fetch('/api/health');
-  const data = await res.json();
+  const [healthRes, toolsRes] = await Promise.all([fetch('/api/health'), fetch('/api/mcp/tools')]);
+  const data = await healthRes.json();
+  const toolsData = await toolsRes.json().catch(() => ({ tools: [] }));
+  const mcpPill = el('mcp-pill');
+  if (mcpPill) {
+    mcpPill.textContent = `MCP JSON-RPC 2.0 (${(toolsData.tools || []).length} tools · ${data.mcpEndpoint || '/mcp'})`;
+  }
   const pill = el('tier-pill');
   if (data.tierStatus?.proFeaturesEnabled) {
     pill.textContent = 'CoinGecko Pro/Analyst Tier';
@@ -102,8 +107,9 @@ async function loadScan(kind) {
 }
 
 async function inspectAddress(addr) {
+  state.selectedAddr = addr;
   el('inspect-input').value = addr;
-  el('inspector-body').innerHTML = '<p class="muted">Running multi-endpoint inspection &amp; Jupiter impact check...</p>';
+  el('inspector-body').innerHTML = '<p class="muted">Running multi-endpoint inspection, Token-2022 &amp; Jupiter round-trip check...</p>';
   const res = await fetch(`/api/inspect/${encodeURIComponent(addr)}`);
   const d = await res.json();
   if (!d.ok) {
@@ -117,10 +123,25 @@ async function inspectAddress(addr) {
     ? `${jup.priceImpactBps} bps impact across ${jup.routeHops} hop(s) (${esc((jup.routeLabels || []).join(' → '))})`
     : esc(jup.reason || 'Unavailable');
 
+  const rt = assessment.jupiterRoundTrip;
+  const rtText = rt?.available
+    ? `${rt.roundTripLossBps} bps loss (0.1 SOL → Token → SOL)${rt.honeypotSuspected ? ' [HONEYPOT SUSPECTED]' : ''}`
+    : esc(rt?.reason || 'Unavailable');
+
   const oc = assessment.onchainMint || {};
   const authText = oc.available
     ? `${oc.mintAuthority ? 'mint LIVE' : 'mint revoked'} / ${oc.freezeAuthority ? 'freeze LIVE' : 'freeze revoked'}`
     : esc(oc.reason || 'Unavailable');
+
+  const t22Badges = [];
+  if (oc.available) {
+    t22Badges.push(`<span class="ext-chip">${esc(oc.tokenProgram || 'spl-token')}</span>`);
+    if (oc.hasPermanentDelegate) t22Badges.push('<span class="ext-chip ext-danger">PermanentDelegate</span>');
+    if (oc.defaultFrozen) t22Badges.push('<span class="ext-chip ext-danger">DefaultFrozen</span>');
+    if (oc.transferFeeBps > 0) t22Badges.push(`<span class="ext-chip ext-warn">Fee ${oc.transferFeeBps} bps</span>`);
+    if (oc.hasTransferHook) t22Badges.push('<span class="ext-chip ext-warn">TransferHook</span>');
+    if (oc.hasMintCloseAuthority) t22Badges.push('<span class="ext-chip ext-warn">MintClose</span>');
+  }
 
   const holdersHtml = topHolders?.available
     ? '<span class="pos">Pro holder concentration loaded</span>'
@@ -135,6 +156,8 @@ async function inspectAddress(addr) {
       <span class="badge ${badgeClass(assessment.verdict)}">${esc(assessment.verdict)} (${assessment.riskScore}/100)</span>
     </div>
 
+    ${t22Badges.length ? `<div class="ext-chips">${t22Badges.join('')}</div>` : ''}
+
     <div class="guardrail-box">
       <div><strong>Read:</strong> ${assessment.guardrails.readAllowed ? 'Allowed' : 'Blocked'}</div>
       <div><strong>Autonomous Swap:</strong> ${assessment.guardrails.autonomousSwapPermitted ? 'Yes' : 'Blocked (Confirm Required)'}</div>
@@ -143,6 +166,7 @@ async function inspectAddress(addr) {
 
     <div class="kv-list">
       <div><span>Jupiter 0.1 SOL Quote:</span> <strong>${jupText}</strong></div>
+      <div><span>Jupiter Round-Trip:</span> <strong>${rtText}</strong></div>
       <div><span>Recent Trade Tape:</span> <strong>${assessment.tapeSummary?.buys ?? 0} buys / ${assessment.tapeSummary?.sells ?? 0} sells (${assessment.tapeSummary?.uniqueMakers ?? 0} makers)</strong></div>
       <div><span>Mint / Freeze Authority (Solana RPC):</span> <strong>${authText}</strong></div>
       <div><span>Top Holders:</span> ${holdersHtml}</div>
@@ -164,9 +188,49 @@ async function inspectAddress(addr) {
     <div class="links-row">
       <a href="${esc(metadata.solscanTokenUrl)}" target="_blank" rel="noopener noreferrer">Solscan Token</a>
       <a href="${esc(metadata.geckoTerminalPoolUrl)}" target="_blank" rel="noopener noreferrer">GeckoTerminal Pool</a>
-      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko API</a>
     </div>
   `;
+  loadWatchdog();
+}
+
+async function loadWatchdog() {
+  const [rulesRes, alertsRes] = await Promise.all([
+    fetch('/api/watchdog/rules'),
+    fetch('/api/watchdog/alerts?limit=10'),
+  ]);
+  const rulesJson = await rulesRes.json().catch(() => ({ rules: [] }));
+  const alertsJson = await alertsRes.json().catch(() => ({ alerts: [] }));
+
+  const rulesDiv = el('wd-rules');
+  if (rulesDiv) {
+    const rules = rulesJson.rules || [];
+    rulesDiv.innerHTML = rules.length
+      ? rules
+          .map(
+            (r) => `<div class="wd-item"><span><code>${esc(r.id)}</code> <strong>${esc(r.target)}</strong> (maxRisk&gt;=${r.maxRiskScore}, minLiq&lt;$${r.minLiquidityUsd})</span><button type="button" class="chip wd-del" data-id="${esc(r.id)}">Remove</button></div>`,
+          )
+          .join('')
+      : '<div class="muted">No custom rules added yet (default policy: risk &gt;= 60 or liq &lt; $10k).</div>';
+    for (const btn of rulesDiv.querySelectorAll('.wd-del')) {
+      btn.addEventListener('click', async () => {
+        await fetch(`/api/watchdog/rules/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+        loadWatchdog();
+      });
+    }
+  }
+
+  const alertsDiv = el('wd-alerts');
+  if (alertsDiv) {
+    const alerts = alertsJson.alerts || [];
+    alertsDiv.innerHTML = alerts.length
+      ? alerts
+          .map(
+            (a) => `<div class="wd-item wd-alert"><div><strong>${esc(a.poolName)}</strong> (${esc(a.verdict)} · ${a.riskScore}/100)</div><div class="muted">${esc(a.triggers.join('; '))}</div><code class="digest-code">sha256: ${esc(a.sha256)}</code></div>`,
+          )
+          .join('')
+      : '<div class="muted">No alerts triggered in this session.</div>';
+  }
 }
 
 async function submitAgentQuery(prompt) {
@@ -205,3 +269,30 @@ for (const chip of document.querySelectorAll('.chip')) {
 
 loadHealth();
 loadScan('trending');
+loadWatchdog();
+
+el('watchdog-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const target = el('wd-target').value.trim();
+  const maxRiskScore = Number(el('wd-max-risk').value || 60);
+  const minLiquidityUsd = Number(el('wd-min-liq').value || 10000);
+  if (!target) return;
+  await fetch('/api/watchdog/rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target, maxRiskScore, minLiquidityUsd }),
+  });
+  el('wd-target').value = '';
+  loadWatchdog();
+});
+
+el('wd-eval-current')?.addEventListener('click', async () => {
+  const addr = state.selectedAddr || el('inspect-input').value.trim();
+  if (!addr) return;
+  await fetch('/api/watchdog/evaluate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address: addr }),
+  });
+  loadWatchdog();
+});
