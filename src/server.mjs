@@ -44,16 +44,84 @@ function getClientIp(req) {
   return net.isIP(normalized) ? normalized : 'unknown';
 }
 
-function isAllowedOrigin(originHeader) {
+function parseHttpOrigin(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedOrigin(req, extraAllowedOrigins = []) {
+  const originHeader = req?.headers?.origin;
   if (originHeader === undefined) return true;
   const val = Array.isArray(originHeader) ? originHeader[0] : String(originHeader);
-  try {
-    const parsed = new URL(val);
-    if (parsed.protocol !== 'http:') return false;
-    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
-  } catch {
-    return false;
+  const parsed = parseHttpOrigin(val);
+  if (!parsed) return false;
+
+  if (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+    return true;
   }
+
+  const hostHeader = req?.headers?.host;
+  if (parsed.protocol === 'https:' && typeof hostHeader === 'string' && hostHeader.trim()) {
+    try {
+      const reqHostUrl = new URL(`https://${hostHeader.trim()}`);
+      if (
+        !reqHostUrl.username &&
+        !reqHostUrl.password &&
+        reqHostUrl.pathname === '/' &&
+        !reqHostUrl.search &&
+        !reqHostUrl.hash &&
+        parsed.host.toLowerCase() === reqHostUrl.host.toLowerCase()
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed Host header and fall through to explicit allowlists.
+    }
+  }
+
+  const spaceHostRaw = String(process.env.SPACE_HOST || '').trim();
+  if (spaceHostRaw && parsed.protocol === 'https:') {
+    try {
+      const spaceUrl = new URL(spaceHostRaw.includes('://') ? spaceHostRaw : `https://${spaceHostRaw}`);
+      if (
+        !spaceUrl.username &&
+        !spaceUrl.password &&
+        spaceUrl.pathname === '/' &&
+        parsed.host.toLowerCase() === spaceUrl.host.toLowerCase()
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed SPACE_HOST.
+    }
+  }
+
+  const candidates = [];
+  if (process.env.RENDER_EXTERNAL_URL) candidates.push(process.env.RENDER_EXTERNAL_URL);
+  if (process.env.ALLOWED_ORIGINS) {
+    candidates.push(
+      ...String(process.env.ALLOWED_ORIGINS)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+  }
+  if (Array.isArray(extraAllowedOrigins)) {
+    candidates.push(...extraAllowedOrigins);
+  }
+  for (const item of candidates) {
+    const allowed = parseHttpOrigin(item);
+    if (allowed && parsed.origin === allowed.origin) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function safeDecode(segment) {
@@ -155,7 +223,7 @@ export function createGeckoGuardServer(options = {}) {
       p = url.pathname;
 
       if (p.startsWith('/api/') || p === '/mcp') {
-        if (!isAllowedOrigin(req.headers.origin)) {
+        if (!isAllowedOrigin(req, options.allowedOrigins)) {
           return sendJson(res, 403, { ok: false, error: 'Cross-origin request rejected' });
         }
         const ip = getClientIp(req);

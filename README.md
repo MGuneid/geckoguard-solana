@@ -2,6 +2,8 @@
 
 **Hackathon:** CoinGecko "Long Tail" on Solana (Superteam Earn), track **AI Agents**
 **Attribution:** [Powered by CoinGecko API](https://www.coingecko.com/en/api)
+**Live demo:** `<LIVE_URL>` *(deploy via `render.yaml` or `Dockerfile` / Hugging Face Spaces; see [`SUBMISSION.md`](SUBMISSION.md))*
+**Demo video:** `<VIDEO_URL>` *(2m 45s script and shot list in [`SUBMISSION.md`](SUBMISSION.md))*
 
 GeckoGuard v2 scores any Solana DEX pool or token mint before an agent or trader interacts with it. Scoring is deterministic over CoinGecko Solana onchain pool/token/trade data, Solana JSON-RPC mint & Token-2022 inspection, and Jupiter `SOL -> Mint -> SOL` round-trip execution checks. Every verdict returns itemized risk factors and guardrails (`autonomousSwapPermitted=false`, `writeRequiresConfirmation=true`).
 
@@ -34,10 +36,16 @@ Requires Node.js 24+ (zero external npm packages).
 cp .env.example .env        # configure COINGECKO_API_KEY (and COINGECKO_API_TIER=pro if Analyst)
 npm start                   # HTTP console + MCP endpoint at http://127.0.0.1:3101
 npm run mcp                 # stdio MCP JSON-RPC 2.0 server
-npm test                    # local unit/HTTP checks (+ live check when COINGECKO_API_KEY is set)
+npm test                    # 23 local/HTTP/MCP checks (+ live check when COINGECKO_API_KEY is set)
 ```
 
-Optional environment variables: `PORT`, `HOST`, `SOLANA_RPC_URL`, `RATE_LIMIT_RPM`.
+Optional environment variables: `PORT`, `HOST`, `SOLANA_RPC_URL`, `RATE_LIMIT_RPM`, `ALLOWED_ORIGINS`.
+
+## Deploy (Render or Hugging Face Spaces)
+
+- **Render (`render.yaml`):** Free Node 24 web service (`buildCommand: node --version`, `startCommand: npm start`, `healthCheckPath: /api/health`). Set secret env var `COINGECKO_API_KEY` (plus `COINGECKO_API_TIER=pro` for Analyst keys and optional `SOLANA_RPC_URL`).
+- **Hugging Face Spaces (`Dockerfile`):** Node 24 Alpine container exposing `7860` (`HOST=0.0.0.0 PORT=7860`, non-root `USER node`). Set `COINGECKO_API_KEY` as a Space secret and `COINGECKO_API_TIER=pro` (optional `SOLANA_RPC_URL`). See [`SUBMISSION.md`](SUBMISSION.md) for the HF Space `README.md` YAML header.
+- **Same-origin HTTPS security:** Deployed same-origin HTTPS `Host` headers plus `RENDER_EXTERNAL_URL`, `SPACE_HOST`, and optional comma-separated `ALLOWED_ORIGINS` are accepted on `/api/*` and `/mcp`, while cross-origin and plain HTTP public origins return HTTP `403`.
 
 ## Demo script
 

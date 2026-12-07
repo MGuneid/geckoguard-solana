@@ -9,6 +9,7 @@ import { WatchdogEngine } from '../src/watchdog.mjs';
 import { createMcpHandler } from '../src/mcpHandler.mjs';
 import { GeckoGuardAgent } from '../src/agentTools.mjs';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 test('deterministic risk engine gives ALLOW_WATCH to deep seasoned verified pool', () => {
@@ -886,4 +887,110 @@ test('createRateLimiter sweeps expired entries and enforces 5000-entry Map cap; 
   // Frontend regression guard: .chip[data-prompt] prevents #wd-eval-current from triggering Ask-Agent
   const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
   assert.match(appJs, /querySelectorAll\(['"]\.chip\[data-prompt\]['"]\)/);
+});
+
+function httpJsonRequest(port, { method = 'GET', reqPath = '/api/health', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, text, json: JSON.parse(text) });
+      });
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test('Server allows deployed HTTPS same-origin, SPACE_HOST, RENDER_EXTERNAL_URL, ALLOWED_ORIGINS, and rejects cross/insecure origins', async () => {
+  const client = new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' });
+  const server = createGeckoGuardServer({
+    client,
+    allowedOrigins: ['https://owner-geckoguard.hf.space'],
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const prevSpace = process.env.SPACE_HOST;
+  const prevRender = process.env.RENDER_EXTERNAL_URL;
+  const prevAllowed = process.env.ALLOWED_ORIGINS;
+  try {
+    const port = server.address().port;
+    const ruleBody = JSON.stringify({ target: '*', maxRiskScore: 55, minLiquidityUsd: 5000 });
+
+    const sameHttps = await httpJsonRequest(port, {
+      method: 'POST',
+      reqPath: '/api/watchdog/rules',
+      headers: {
+        Host: 'geckoguard-solana.onrender.com',
+        Origin: 'https://geckoguard-solana.onrender.com',
+        'Content-Type': 'application/json',
+      },
+      body: ruleBody,
+    });
+    assert.equal(sameHttps.status, 201);
+
+    const crossHttps = await httpJsonRequest(port, {
+      method: 'POST',
+      reqPath: '/api/watchdog/rules',
+      headers: {
+        Host: 'geckoguard-solana.onrender.com',
+        Origin: 'https://evil.tld',
+        'Content-Type': 'application/json',
+      },
+      body: ruleBody,
+    });
+    assert.equal(crossHttps.status, 403);
+
+    const insecureSameHost = await httpJsonRequest(port, {
+      method: 'POST',
+      reqPath: '/api/watchdog/rules',
+      headers: {
+        Host: 'geckoguard-solana.onrender.com',
+        Origin: 'http://geckoguard-solana.onrender.com',
+        'Content-Type': 'application/json',
+      },
+      body: ruleBody,
+    });
+    assert.equal(insecureSameHost.status, 403);
+
+    const optAllowed = await httpJsonRequest(port, {
+      method: 'POST',
+      reqPath: '/mcp',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'https://owner-geckoguard.hf.space',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(optAllowed.status, 200);
+
+    process.env.SPACE_HOST = 'space-env-geckoguard.hf.space';
+    process.env.RENDER_EXTERNAL_URL = 'https://env-geckoguard.onrender.com';
+    process.env.ALLOWED_ORIGINS = 'https://custom.geckoguard.example';
+
+    for (const origin of [
+      'https://space-env-geckoguard.hf.space',
+      'https://env-geckoguard.onrender.com',
+      'https://custom.geckoguard.example',
+    ]) {
+      const r = await httpJsonRequest(port, {
+        method: 'GET',
+        reqPath: '/api/health',
+        headers: { Host: `127.0.0.1:${port}`, Origin: origin },
+      });
+      assert.equal(r.status, 200, `Expected ${origin} to be allowed`);
+    }
+  } finally {
+    if (prevSpace === undefined) delete process.env.SPACE_HOST;
+    else process.env.SPACE_HOST = prevSpace;
+    if (prevRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
+    else process.env.RENDER_EXTERNAL_URL = prevRender;
+    if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevAllowed;
+    server.close();
+  }
 });
