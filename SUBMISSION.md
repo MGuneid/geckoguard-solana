@@ -64,7 +64,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 
 Listing: `https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data`
 
-- **Public GitHub repository:** `https://github.com/<GITHUB_USER>/geckoguard-solana`
+- **Public GitHub repository:** `https://github.com/MGuneid/geckoguard-solana`
 - **Demo video (up to 3 minutes):** `<VIDEO_URL>`
 - **Project name and one-line pitch:**
   `GeckoGuard: a pre-trade safety guardrail and JSON-RPC 2.0 MCP server for Solana trading agents that scores pools from live CoinGecko onchain data, Token-2022 Solana RPC checks, and Jupiter round-trip quotes without ever executing trades. Live: <LIVE_URL>`
