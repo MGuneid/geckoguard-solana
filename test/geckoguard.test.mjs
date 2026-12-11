@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { CoinGeckoSolanaClient, TOKEN_2022_PROGRAM } from '../src/coingecko.mjs';
+import { CoinGeckoSolanaClient, TOKEN_2022_PROGRAM, loadLocalEnv } from '../src/coingecko.mjs';
+import os from 'node:os';
 import { scorePoolAndToken } from '../src/riskEngine.mjs';
 import { createGeckoGuardServer } from '../src/server.mjs';
 import { createRateLimiter } from '../src/rateLimit.mjs';
@@ -992,5 +993,36 @@ test('Server allows deployed HTTPS same-origin, SPACE_HOST, RENDER_EXTERNAL_URL,
     if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
     else process.env.ALLOWED_ORIGINS = prevAllowed;
     server.close();
+  }
+});
+
+test('loadLocalEnv keeps COINGECKO_API_KEY and COINGECKO_API_TIER consistent with .env over stale global env', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-env-'));
+  const savedKey = process.env.COINGECKO_API_KEY;
+  const savedTier = process.env.COINGECKO_API_TIER;
+  const savedPort = process.env.PORT;
+  try {
+    process.env.COINGECKO_API_KEY = 'fake-global-demo-key';
+    process.env.COINGECKO_API_TIER = 'pro';
+    process.env.PORT = '3999';
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'COINGECKO_API_KEY=fake-local-pro-key\nCOINGECKO_API_TIER=pro\nPORT=3101\n',
+    );
+    loadLocalEnv(dir);
+    assert.equal(process.env.COINGECKO_API_KEY, 'fake-local-pro-key');
+    assert.equal(process.env.COINGECKO_API_TIER, 'pro');
+    assert.equal(process.env.PORT, '3999', 'non-CoinGecko host env vars still win');
+
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-noenv-'));
+    loadLocalEnv(emptyDir);
+    assert.equal(process.env.COINGECKO_API_KEY, 'fake-local-pro-key');
+  } finally {
+    if (savedKey === undefined) delete process.env.COINGECKO_API_KEY;
+    else process.env.COINGECKO_API_KEY = savedKey;
+    if (savedTier === undefined) delete process.env.COINGECKO_API_TIER;
+    else process.env.COINGECKO_API_TIER = savedTier;
+    if (savedPort === undefined) delete process.env.PORT;
+    else process.env.PORT = savedPort;
   }
 });

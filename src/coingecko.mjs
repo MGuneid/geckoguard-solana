@@ -7,7 +7,9 @@ export const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const SPL_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 
 /**
- * Load key=value pairs from a local .env file without overriding existing env vars.
+ * Load key=value pairs from a local .env file. Existing env vars win for general
+ * settings (PORT, HOST, RPC), except the CoinGecko key/tier pair: a local .env that
+ * defines either overrides both so a global key can never mix with a .env tier.
  */
 export function loadLocalEnv(cwd = process.cwd()) {
   const envPath = path.join(cwd, '.env');
@@ -23,7 +25,7 @@ export function loadLocalEnv(cwd = process.cwd()) {
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (!process.env[key]) {
+    if (key === 'COINGECKO_API_KEY' || key === 'COINGECKO_API_TIER' || !process.env[key]) {
       process.env[key] = val;
     }
   }
