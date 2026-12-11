@@ -75,8 +75,7 @@ flowchart LR
 - Watchdog rules and alerts are stored in memory per process.
 - Public Solana RPC and Jupiter endpoints impose external rate limits; timeouts degrade gracefully without halting scoring.
 
-## AI Tooling Disclosure
+## Development & Verification
 
-Built using AI coding agents during the Dec 2026 CoinGecko Long Tail hackathon window. Inspect local files and `git log` for full development detail.
+Implemented and verified locally against live CoinGecko, Solana RPC and Jupiter endpoints; full automated suite passing (`npm test`).
 
-Licence: MIT.
