@@ -1,4 +1,4 @@
-const state = { kind: 'trending', pools: [], selectedAddr: null };
+const state = { kind: 'trending', pools: [], selectedAddr: null, scanSeq: 0, inspectSeq: 0 };
 
 const el = (id) => document.getElementById(id);
 
@@ -32,21 +32,51 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-async function loadHealth() {
-  const [healthRes, toolsRes] = await Promise.all([fetch('/api/health'), fetch('/api/mcp/tools')]);
-  const data = await healthRes.json();
-  const toolsData = await toolsRes.json().catch(() => ({ tools: [] }));
-  const mcpPill = el('mcp-pill');
-  if (mcpPill) {
-    mcpPill.textContent = `MCP JSON-RPC 2.0 (${(toolsData.tools || []).length} tools · ${data.mcpEndpoint || '/mcp'})`;
+function showWatchdogError(msg) {
+  const alertsDiv = el('wd-alerts');
+  if (!alertsDiv) return;
+  for (const prev of alertsDiv.querySelectorAll('.wd-item.wd-alert.neg')) {
+    prev.remove();
   }
-  const pill = el('tier-pill');
-  if (data.tierStatus?.proFeaturesEnabled) {
-    pill.textContent = 'CoinGecko Pro/Analyst Tier';
-    pill.className = 'pill pill-ok';
+  const errHtml = `<div class="wd-item wd-alert neg"><div><strong>Watchdog error:</strong> ${esc(msg)}</div></div>`;
+  if (alertsDiv.querySelector('.muted') && !alertsDiv.querySelector('.wd-item')) {
+    alertsDiv.innerHTML = errHtml;
   } else {
-    pill.textContent = data.tierStatus?.keyConfigured ? 'CoinGecko Demo Tier' : 'CoinGecko Keyless';
-    pill.className = 'pill pill-neutral';
+    alertsDiv.insertAdjacentHTML('afterbegin', errHtml);
+  }
+}
+
+async function loadHealth() {
+  const mcpPill = el('mcp-pill');
+  const pill = el('tier-pill');
+  try {
+    const [healthRes, toolsRes] = await Promise.all([fetch('/api/health'), fetch('/api/mcp/tools')]);
+    const data = await healthRes.json().catch(() => null);
+    const toolsData = await toolsRes.json().catch(() => ({ tools: [] }));
+    if (!healthRes.ok || !data?.ok) {
+      if (pill) {
+        pill.textContent = data?.error ? `Status error (${healthRes.status})` : `Health check failed (${healthRes.status})`;
+        pill.className = 'pill pill-neutral';
+      }
+      return;
+    }
+    if (mcpPill) {
+      mcpPill.textContent = `MCP JSON-RPC 2.0 (${(toolsData.tools || []).length} tools · ${data.mcpEndpoint || '/mcp'})`;
+    }
+    if (pill) {
+      if (data.tierStatus?.proFeaturesEnabled) {
+        pill.textContent = 'CoinGecko Pro/Analyst Tier';
+        pill.className = 'pill pill-ok';
+      } else {
+        pill.textContent = data.tierStatus?.keyConfigured ? 'CoinGecko Demo Tier' : 'CoinGecko Keyless';
+        pill.className = 'pill pill-neutral';
+      }
+    }
+  } catch (err) {
+    if (pill) {
+      pill.textContent = `Health unavailable: ${err?.message || 'network error'}`;
+      pill.className = 'pill pill-neutral';
+    }
   }
 }
 
@@ -90,65 +120,75 @@ function renderPools(payload) {
 }
 
 async function loadScan(kind) {
+  const seq = ++state.scanSeq;
   state.kind = kind;
   el('tab-trending').classList.toggle('active', kind === 'trending');
   el('tab-new').classList.toggle('active', kind === 'new');
   el('pool-rows').innerHTML = '<tr><td colspan="7" class="muted">Scanning live Solana pools...</td></tr>';
 
-  const res = await fetch(`/api/scan/${kind}?limit=12`);
-  const data = await res.json();
-  if (!data.ok) {
-    el('pool-rows').innerHTML = `<tr><td colspan="7" class="neg">${esc(data.error || 'Scan failed')}</td></tr>`;
-    return;
-  }
-  renderPools(data);
-  if (data.pools?.[0]?.pool?.poolAddress) {
-    inspectAddress(data.pools[0].pool.poolAddress);
+  try {
+    const res = await fetch(`/api/scan/${kind}?limit=12`);
+    const data = await res.json().catch(() => null);
+    if (seq !== state.scanSeq) return;
+    if (!res.ok || !data?.ok) {
+      el('pool-rows').innerHTML = `<tr><td colspan="7" class="neg">${esc(data?.error || `Scan failed (${res.status})`)}</td></tr>`;
+      return;
+    }
+    renderPools(data);
+    if (data.pools?.[0]?.pool?.poolAddress) {
+      inspectAddress(data.pools[0].pool.poolAddress);
+    }
+  } catch (err) {
+    if (seq !== state.scanSeq) return;
+    el('pool-rows').innerHTML = `<tr><td colspan="7" class="neg">${esc(err?.message || 'Network error while scanning')}</td></tr>`;
   }
 }
 
 async function inspectAddress(addr) {
+  const seq = ++state.inspectSeq;
   state.selectedAddr = addr;
   el('inspect-input').value = addr;
   el('inspector-body').innerHTML = '<p class="muted">Running multi-endpoint inspection, Token-2022 &amp; Jupiter round-trip check...</p>';
-  const res = await fetch(`/api/inspect/${encodeURIComponent(addr)}`);
-  const d = await res.json();
-  if (!d.ok) {
-    el('inspector-body').innerHTML = `<p class="neg">${esc(d.error || 'Inspection failed')}</p>`;
-    return;
-  }
+  try {
+    const res = await fetch(`/api/inspect/${encodeURIComponent(addr)}`);
+    const d = await res.json().catch(() => null);
+    if (seq !== state.inspectSeq) return;
+    if (!res.ok || !d?.ok) {
+      el('inspector-body').innerHTML = `<p class="neg">${esc(d?.error || `Inspection failed (${res.status})`)}</p>`;
+      return;
+    }
 
-  const { pool, assessment, metadata, topHolders } = d;
-  const jup = assessment.jupiterQuote || {};
-  const jupText = jup.available
-    ? `${jup.priceImpactBps} bps impact across ${jup.routeHops} hop(s) (${esc((jup.routeLabels || []).join(' → '))})`
-    : esc(jup.reason || 'Unavailable');
+    const { pool, assessment, metadata, topHolders } = d;
+    const jup = assessment.jupiterQuote || {};
+    const jupText = jup.available
+      ? `${jup.priceImpactBps} bps impact across ${jup.routeHops} hop(s) (${esc((jup.routeLabels || []).join(' → '))})`
+      : esc(jup.reason || 'Unavailable');
 
-  const rt = assessment.jupiterRoundTrip;
-  const rtText = rt?.available
-    ? `${rt.roundTripLossBps} bps loss (0.1 SOL → Token → SOL)${rt.honeypotSuspected ? ' [HONEYPOT SUSPECTED]' : ''}`
-    : esc(rt?.reason || 'Unavailable');
+    const rt = assessment.jupiterRoundTrip;
+    const rtText = rt?.available
+      ? `${rt.roundTripLossBps} bps loss (0.1 SOL → Token → SOL)${rt.honeypotSuspected ? ' [HONEYPOT SUSPECTED]' : ''}`
+      : esc(rt?.reason || 'Unavailable');
 
-  const oc = assessment.onchainMint || {};
-  const authText = oc.available
-    ? `${oc.mintAuthority ? 'mint LIVE' : 'mint revoked'} / ${oc.freezeAuthority ? 'freeze LIVE' : 'freeze revoked'}`
-    : esc(oc.reason || 'Unavailable');
+    const oc = assessment.onchainMint || {};
+    const authText = oc.available
+      ? `${oc.mintAuthority ? 'mint LIVE' : 'mint revoked'} / ${oc.freezeAuthority ? 'freeze LIVE' : 'freeze revoked'}`
+      : esc(oc.reason || 'Unavailable');
 
-  const t22Badges = [];
-  if (oc.available) {
-    t22Badges.push(`<span class="ext-chip">${esc(oc.tokenProgram || 'spl-token')}</span>`);
-    if (oc.hasPermanentDelegate) t22Badges.push('<span class="ext-chip ext-danger">PermanentDelegate</span>');
-    if (oc.defaultFrozen) t22Badges.push('<span class="ext-chip ext-danger">DefaultFrozen</span>');
-    if (oc.transferFeeBps > 0) t22Badges.push(`<span class="ext-chip ext-warn">Fee ${oc.transferFeeBps} bps</span>`);
-    if (oc.hasTransferHook) t22Badges.push('<span class="ext-chip ext-warn">TransferHook</span>');
-    if (oc.hasMintCloseAuthority) t22Badges.push('<span class="ext-chip ext-warn">MintClose</span>');
-  }
+    const t22Badges = [];
+    if (oc.available) {
+      t22Badges.push(`<span class="ext-chip">${esc(oc.tokenProgram || 'spl-token')}</span>`);
+      if (oc.hasPermanentDelegate) t22Badges.push('<span class="ext-chip ext-danger">PermanentDelegate</span>');
+      if (oc.defaultFrozen) t22Badges.push('<span class="ext-chip ext-danger">DefaultFrozen</span>');
+      if (oc.transferFeeBps > 0) t22Badges.push(`<span class="ext-chip ext-warn">Fee ${oc.transferFeeBps} bps</span>`);
+      if (oc.hasTransferHook) t22Badges.push('<span class="ext-chip ext-warn">TransferHook</span>');
+      if (oc.hasMintCloseAuthority) t22Badges.push('<span class="ext-chip ext-warn">MintClose</span>');
+    }
 
-  const holdersHtml = topHolders?.available
-    ? '<span class="pos">Pro holder concentration loaded</span>'
-    : `<span class="muted">${esc(topHolders?.reason || 'Pro/Analyst tier optional')} (top-10 concentration still scored from token info)</span>`;
+    const holdersHtml = topHolders?.available
+      ? '<span class="pos">Pro holder concentration loaded</span>'
+      : `<span class="muted">${esc(topHolders?.reason || 'Pro/Analyst tier optional')} (top-10 concentration still scored from token info)</span>`;
 
-  el('inspector-body').innerHTML = `
+    el('inspector-body').innerHTML = `
     <div class="insp-head">
       <div>
         <h3>${esc(pool.name)}</h3>
@@ -192,59 +232,92 @@ async function inspectAddress(addr) {
       <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko API</a>
     </div>
   `;
-  loadWatchdog();
+    loadWatchdog();
+  } catch (err) {
+    if (seq !== state.inspectSeq) return;
+    el('inspector-body').innerHTML = `<p class="neg">${esc(err?.message || 'Network error while inspecting')}</p>`;
+  }
 }
 
 async function loadWatchdog() {
-  const [rulesRes, alertsRes] = await Promise.all([
-    fetch('/api/watchdog/rules'),
-    fetch('/api/watchdog/alerts?limit=10'),
-  ]);
-  const rulesJson = await rulesRes.json().catch(() => ({ rules: [] }));
-  const alertsJson = await alertsRes.json().catch(() => ({ alerts: [] }));
+  try {
+    const [rulesRes, alertsRes] = await Promise.all([
+      fetch('/api/watchdog/rules'),
+      fetch('/api/watchdog/alerts?limit=10'),
+    ]);
+    const rulesJson = await rulesRes.json().catch(() => ({ rules: [] }));
+    const alertsJson = await alertsRes.json().catch(() => ({ alerts: [] }));
 
-  const rulesDiv = el('wd-rules');
-  if (rulesDiv) {
-    const rules = rulesJson.rules || [];
-    rulesDiv.innerHTML = rules.length
-      ? rules
-          .map(
-            (r) => `<div class="wd-item"><span><code>${esc(r.id)}</code> <strong>${esc(r.target)}</strong> (maxRisk&gt;=${r.maxRiskScore}, minLiq&lt;$${r.minLiquidityUsd})</span><button type="button" class="chip wd-del" data-id="${esc(r.id)}">Remove</button></div>`,
-          )
-          .join('')
-      : '<div class="muted">No custom rules added yet (default policy: risk &gt;= 60 or liq &lt; $10k).</div>';
-    for (const btn of rulesDiv.querySelectorAll('.wd-del')) {
-      btn.addEventListener('click', async () => {
-        await fetch(`/api/watchdog/rules/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
-        loadWatchdog();
-      });
+    const rulesDiv = el('wd-rules');
+    if (rulesDiv) {
+      if (!rulesRes.ok) {
+        rulesDiv.innerHTML = `<div class="neg">${esc(rulesJson?.error || `Failed to load rules (${rulesRes.status})`)}</div>`;
+      } else {
+        const rules = rulesJson.rules || [];
+        rulesDiv.innerHTML = rules.length
+          ? rules
+              .map(
+                (r) => `<div class="wd-item"><span><code>${esc(r.id)}</code> <strong>${esc(r.target)}</strong> (maxRisk&gt;=${r.maxRiskScore}, minLiq&lt;$${r.minLiquidityUsd})</span><button type="button" class="chip wd-del" data-id="${esc(r.id)}">Remove</button></div>`,
+              )
+              .join('')
+          : '<div class="muted">No custom rules added yet (default policy: risk &gt;= 60 or liq &lt; $10k).</div>';
+        for (const btn of rulesDiv.querySelectorAll('.wd-del')) {
+          btn.addEventListener('click', async () => {
+            try {
+              const delRes = await fetch(`/api/watchdog/rules/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+              const delJson = await delRes.json().catch(() => null);
+              if (!delRes.ok || !delJson?.ok) {
+                showWatchdogError(delJson?.error || `Failed to remove rule (${delRes.status})`);
+                return;
+              }
+              await loadWatchdog();
+            } catch (err) {
+              showWatchdogError(err?.message || 'Network error removing rule');
+            }
+          });
+        }
+      }
     }
-  }
 
-  const alertsDiv = el('wd-alerts');
-  if (alertsDiv) {
-    const alerts = alertsJson.alerts || [];
-    alertsDiv.innerHTML = alerts.length
-      ? alerts
-          .map(
-            (a) => `<div class="wd-item wd-alert"><div><strong>${esc(a.poolName)}</strong> (${esc(a.verdict)} · ${a.riskScore}/100)</div><div class="muted">${esc(a.triggers.join('; '))}</div><code class="digest-code">sha256: ${esc(a.sha256)}</code></div>`,
-          )
-          .join('')
-      : '<div class="muted">No alerts triggered in this session.</div>';
+    const alertsDiv = el('wd-alerts');
+    if (alertsDiv) {
+      if (!alertsRes.ok) {
+        showWatchdogError(alertsJson?.error || `Failed to load alerts (${alertsRes.status})`);
+      } else {
+        const alerts = alertsJson.alerts || [];
+        alertsDiv.innerHTML = alerts.length
+          ? alerts
+              .map(
+                (a) => `<div class="wd-item wd-alert"><div><strong>${esc(a.poolName)}</strong> (${esc(a.verdict)} · ${a.riskScore}/100)</div><div class="muted">${esc(a.triggers.join('; '))}</div><code class="digest-code">sha256: ${esc(a.sha256)}</code></div>`,
+              )
+              .join('')
+          : '<div class="muted">No alerts triggered in this session.</div>';
+      }
+    }
+  } catch (err) {
+    showWatchdogError(err?.message || 'Network error loading Watchdog');
   }
 }
 
 async function submitAgentQuery(prompt) {
   el('agent-reply').textContent = 'Running agent tools against live CoinGecko Onchain API...';
-  const res = await fetch('/api/agent/query', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt }),
-  });
-  const data = await res.json();
-  el('agent-reply').textContent = data.ok ? data.reply : `Error: ${data.error}`;
-  if (data.ok && data.toolUsed?.startsWith('scan_') && data.data) {
-    renderPools(data.data);
+  try {
+    const res = await fetch('/api/agent/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      el('agent-reply').textContent = `Error: ${data?.error || `Request failed (${res.status})`}`;
+      return;
+    }
+    el('agent-reply').textContent = data.reply;
+    if (data.toolUsed?.startsWith('scan_') && data.data) {
+      renderPools(data.data);
+    }
+  } catch (err) {
+    el('agent-reply').textContent = `Error: ${err?.message || 'Network error'}`;
   }
 }
 
@@ -275,28 +348,47 @@ loadWatchdog();
 
 el('watchdog-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const target = el('wd-target').value.trim();
+  const targetInput = el('wd-target');
+  const target = targetInput.value.trim();
   const rawRisk = el('wd-max-risk').value;
   const rawLiq = el('wd-min-liq').value;
   const maxRiskScore = rawRisk !== '' ? Number(rawRisk) : 60;
   const minLiquidityUsd = rawLiq !== '' ? Number(rawLiq) : 10000;
   if (!target) return;
-  await fetch('/api/watchdog/rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ target, maxRiskScore, minLiquidityUsd }),
-  });
-  el('wd-target').value = '';
-  loadWatchdog();
+  try {
+    const res = await fetch('/api/watchdog/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target, maxRiskScore, minLiquidityUsd }),
+    });
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok || !resJson?.ok) {
+      showWatchdogError(resJson?.error || `Failed to add rule (${res.status})`);
+      return;
+    }
+    targetInput.value = '';
+    await loadWatchdog();
+  } catch (err) {
+    showWatchdogError(err?.message || 'Network error adding rule');
+  }
 });
 
 el('wd-eval-current')?.addEventListener('click', async () => {
   const addr = state.selectedAddr || el('inspect-input').value.trim();
   if (!addr) return;
-  await fetch('/api/watchdog/evaluate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address: addr }),
-  });
-  loadWatchdog();
+  try {
+    const res = await fetch('/api/watchdog/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: addr }),
+    });
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok || !resJson?.ok) {
+      showWatchdogError(resJson?.error || `Evaluation failed (${res.status})`);
+      return;
+    }
+    await loadWatchdog();
+  } catch (err) {
+    showWatchdogError(err?.message || 'Network error evaluating target');
+  }
 });

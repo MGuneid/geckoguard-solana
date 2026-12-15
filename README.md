@@ -9,6 +9,8 @@ GeckoGuard v2 scores any Solana DEX pool or token mint before an agent or trader
 
 ![GeckoGuard v2 scanner, inspector, and Watchdog](docs/screenshot-v2.png)
 
+![GeckoGuard Inspector & Watchdog SHA-256 Alerts](docs/screenshots/02-inspector-watchdog.png)
+
 ## Features
 
 - **Solana Pool Scanner:** Ranks trending and new Solana pools via CoinGecko onchain endpoints with risk score (0 to 100) and verdict (`ALLOW_WATCH`, `CAUTION`, `BLOCK_HIGH_RISK`).
@@ -28,6 +30,13 @@ Server-side only. `COINGECKO_API_KEY` stays in server memory and is cached for 6
 - `/onchain/networks/solana/tokens/{mint}`, `/tokens/{mint}/pools`, and `/tokens/{mint}/info`
 - Optional Analyst/Pro key: `/onchain/networks/solana/tokens/{mint}/top_holders`
 
+## How Solana is used
+
+- **CoinGecko Solana Telemetry:** All pool discovery, trade-tape, and token-risk routes target the CoinGecko `"solana"` network.
+- **Solana JSON-RPC Mint & Authority Decoding:** Calls `getAccountInfo` with `jsonParsed` encoding to distinguish SPL Token vs. Token-2022 mints, check active `mintAuthority` / `freezeAuthority`, and decode Token-2022 extensions (`PermanentDelegate`, `TransferFeeConfig`, `TransferHook`, `DefaultAccountState`, `MintCloseAuthority`).
+- **Jupiter Lite Round-Trip Execution Checks:** Simulates `SOL -> Mint -> SOL` swaps via Jupiter Lite to detect asymmetric sell traps, high round-trip slippage, and missing exit liquidity.
+- **Strictly Read-Only Scope:** Never connects a wallet, signs transactions, or broadcasts onchain swaps (`autonomousSwapPermitted=false`).
+
 ## Run Locally
 
 Requires Node.js 24+ (zero external npm packages).
@@ -36,7 +45,7 @@ Requires Node.js 24+ (zero external npm packages).
 cp .env.example .env        # configure COINGECKO_API_KEY (and COINGECKO_API_TIER=pro if Analyst)
 npm start                   # HTTP console + MCP endpoint at http://127.0.0.1:3101
 npm run mcp                 # stdio MCP JSON-RPC 2.0 server
-npm test                    # 23 local/HTTP/MCP checks (+ live check when COINGECKO_API_KEY is set)
+npm test                    # 25 local/HTTP/MCP checks (+ live check when COINGECKO_API_KEY is set)
 ```
 
 Optional environment variables: `PORT`, `HOST`, `SOLANA_RPC_URL`, `RATE_LIMIT_RPM`, `ALLOWED_ORIGINS`.

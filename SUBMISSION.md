@@ -25,7 +25,7 @@ Long-tail Solana markets fail automated agents through unrevoked authorities, pr
 cp .env.example .env
 npm start
 npm run mcp
-npm test          # 23/23 passing (0 fail, 0 skip)
+npm test          # 25/25 passing (0 fail, 0 skip)
 ```
 
 ## Deploy Config (Render Blueprint + Hugging Face Spaces Docker)
@@ -58,7 +58,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 | `0:20–0:50` | Under **Ask GeckoGuard Agent**, click **Scan Trending**, then switch the pool table tab between **Trending Pools** and **New Launches**. Point at summary cards (`Pools Scanned`, `ALLOW_WATCH`, `CAUTION`, `BLOCK_HIGH_RISK`). | "Every pool gets a deterministic risk score from 0 to 100 and a guardrail verdict. Watch how seasoned trending pools differ from fresh launches where risk concentration and sell pressure spike." |
 | `0:50–1:30` | Click a pool row to load **Deep Guardrail Inspector**. Point sequentially at Token Program / Token-2022 extension chips, `Autonomous Swap: Blocked (Confirm Required)`, `Jupiter 0.1 SOL Quote`, `Jupiter Round-Trip`, `Recent Trade Tape`, `Mint / Freeze Authority (Solana RPC)`, `Top Holders`, and **Risk Factor Breakdown**. | "For any pool or mint, GeckoGuard combines CoinGecko metadata and 300-trade tape telemetry with live Solana JSON-RPC mint decoding for Token-2022 extensions, plus a Jupiter SOL-to-Token-to-SOL round-trip check to flag asymmetric sell traps. Writes are always blocked by default (`autonomousSwapPermitted=false`)." |
 | `1:30–2:10` | Scroll to **Watchdog Policy & SHA-256 Alerts**. Enter `*` target, max risk `60`, click **Add Rule**, then click **Evaluate Selected Target** and point to the generated `sha256:` alert digest in **Recent Watchdog Alerts**. | "Operators can define Watchdog risk and liquidity policies. Evaluating a target emits a canonical SHA-256 alert digest for audit logs." |
-| `2:10–2:45` | Switch to terminal: run a quick `POST /mcp` JSON-RPC `initialize` + `tools/list` check and run `npm test`. Highlight README **Known Limits**. | "Agents connect directly over standard JSON-RPC 2.0 via `POST /mcp` or stdio (`npm run mcp`). Read-only, zero external npm dependencies, and 23 automated checks passing. Powered by CoinGecko API." |
+| `2:10–2:45` | Switch to terminal: run a quick `POST /mcp` JSON-RPC `initialize` + `tools/list` check and run `npm test`. Highlight README **Known Limits**. | "Agents connect directly over standard JSON-RPC 2.0 via `POST /mcp` or stdio (`npm run mcp`). Read-only, zero external npm dependencies, and 25 automated checks passing. Powered by CoinGecko API." |
 
 ## Submission Form Answers (Superteam Earn — AI Agents)
 

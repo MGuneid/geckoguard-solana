@@ -38,10 +38,27 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function normalizeIp(raw) {
+  const s = String(raw || '').trim();
+  const normalized = s.toLowerCase().startsWith('::ffff:') ? s.slice(7) : s;
+  return net.isIP(normalized) ? normalized : null;
+}
+
 function getClientIp(req) {
-  const raw = String(req.socket?.remoteAddress || '').trim();
-  const normalized = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
-  return net.isIP(normalized) ? normalized : 'unknown';
+  const behindTrustedProxy = Boolean(
+    process.env.SPACE_HOST || process.env.RENDER_EXTERNAL_URL || process.env.RENDER,
+  );
+  if (behindTrustedProxy) {
+    const xff = req.headers?.['x-forwarded-for'];
+    if (xff) {
+      const parts = (Array.isArray(xff) ? xff.join(',') : String(xff)).split(',');
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        const candidate = normalizeIp(parts[i]);
+        if (candidate) return candidate;
+      }
+    }
+  }
+  return normalizeIp(req.socket?.remoteAddress) || 'unknown';
 }
 
 function parseHttpOrigin(raw) {

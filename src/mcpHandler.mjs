@@ -37,7 +37,7 @@ export function createMcpHandler({ agent, version = '2.0.0' }) {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'geckoguard-solana-mcp', version },
-          attribution: 'Powered by CoinGecko API',
+          _meta: { attribution: 'Powered by CoinGecko API' },
         }),
       };
     }

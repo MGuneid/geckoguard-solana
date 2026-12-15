@@ -4,6 +4,9 @@
   "description": "Autonomous Solana long-tail token & rug-risk agent powered by CoinGecko API + JSON-RPC 2.0 MCP server + Token-2022 + Jupiter round-trip checks",
   "type": "module",
   "main": "src/server.mjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "mcp": "node src/mcpServer.mjs",

@@ -336,6 +336,8 @@ test('MCP JSON-RPC 2.0 handler answers initialize, notification, ping, tools/lis
   assert.equal(init.status, 200);
   assert.equal(init.body.result.protocolVersion, '2024-11-05');
   assert.equal(init.body.result.serverInfo.version, '2.0.0');
+  assert.equal(init.body.result._meta.attribution, 'Powered by CoinGecko API');
+  assert.equal(init.body.result.attribution, undefined);
 
   const notif = await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.equal(notif.status, 202);
@@ -1024,5 +1026,31 @@ test('loadLocalEnv keeps COINGECKO_API_KEY and COINGECKO_API_TIER consistent wit
     else process.env.COINGECKO_API_TIER = savedTier;
     if (savedPort === undefined) delete process.env.PORT;
     else process.env.PORT = savedPort;
+  }
+});
+
+test('Trusted proxy X-Forwarded-For isolates per-IP rate limiting when SPACE_HOST is set', async () => {
+  const prevSpaceHost = process.env.SPACE_HOST;
+  process.env.SPACE_HOST = 'geckoguard-test.hf.space';
+  const client = new CoinGeckoSolanaClient({ apiKey: 'unit-test-key' });
+  const server = createGeckoGuardServer({ client, rateLimitRpm: 2 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const rA1 = await fetch(`${base}/api/health`, { headers: { 'X-Forwarded-For': '203.0.113.10' } });
+    const rA2 = await fetch(`${base}/api/health`, { headers: { 'X-Forwarded-For': '203.0.113.10' } });
+    const rA3 = await fetch(`${base}/api/health`, { headers: { 'X-Forwarded-For': '203.0.113.10' } });
+    const rB1 = await fetch(`${base}/api/health`, { headers: { 'X-Forwarded-For': '198.51.100.22' } });
+    const rB2 = await fetch(`${base}/api/health`, { headers: { 'X-Forwarded-For': '198.51.100.22' } });
+    assert.equal(rA1.status, 200);
+    assert.equal(rA2.status, 200);
+    assert.equal(rA3.status, 429);
+    assert.equal(rB1.status, 200);
+    assert.equal(rB2.status, 200);
+  } finally {
+    if (prevSpaceHost === undefined) delete process.env.SPACE_HOST;
+    else process.env.SPACE_HOST = prevSpaceHost;
+    server.close();
   }
 });
