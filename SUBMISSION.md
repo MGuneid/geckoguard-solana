@@ -4,7 +4,7 @@ Track: **AI Agents** (CoinGecko "Long Tail" on Solana, Superteam Earn)
 Deadline: 15 Dec 2026 23:59 UTC (4:59 PM Calgary)
 Attribution: [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 Live demo slot: `<LIVE_URL>`
-Demo video slot: `<VIDEO_URL>`
+Demo video slot: https://youtu.be/I8VbmuzYDfc
 
 ## Summary
 
@@ -65,7 +65,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 Listing: `https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data`
 
 - **Public GitHub repository:** `https://github.com/MGuneid/geckoguard-solana`
-- **Demo video (up to 3 minutes):** `<VIDEO_URL>`
+- **Demo video (up to 3 minutes):** https://youtu.be/I8VbmuzYDfc
 - **Project name and one-line pitch:**
   `GeckoGuard: a pre-trade safety guardrail and JSON-RPC 2.0 MCP server for Solana trading agents that scores pools from live CoinGecko onchain data, Token-2022 Solana RPC checks, and Jupiter round-trip quotes without ever executing trades. Live: <LIVE_URL>`
 - **What role does CoinGecko API play in your project?**

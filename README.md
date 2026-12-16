@@ -3,7 +3,7 @@
 **Hackathon:** CoinGecko "Long Tail" on Solana (Superteam Earn), track **AI Agents**
 **Attribution:** [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 **Live demo:** `<LIVE_URL>` *(deploy via `render.yaml` or `Dockerfile` / Hugging Face Spaces; see [`SUBMISSION.md`](SUBMISSION.md))*
-**Demo video:** `<VIDEO_URL>` *(2m 45s script and shot list in [`SUBMISSION.md`](SUBMISSION.md))*
+**Demo video:** https://youtu.be/I8VbmuzYDfc *(1m 11s live walkthrough; shot list in [`SUBMISSION.md`](SUBMISSION.md))*
 
 GeckoGuard v2 scores any Solana DEX pool or token mint before an agent or trader interacts with it. Scoring is deterministic over CoinGecko Solana onchain pool/token/trade data, Solana JSON-RPC mint & Token-2022 inspection, and Jupiter `SOL -> Mint -> SOL` round-trip execution checks. Every verdict returns itemized risk factors and guardrails (`autonomousSwapPermitted=false`, `writeRequiresConfirmation=true`).
 
